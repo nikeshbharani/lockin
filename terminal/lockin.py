@@ -1,0 +1,668 @@
+#!/usr/bin/env python3
+"""LockIN for the Linux terminal.
+
+  lockin                      open today's board (interactive)
+  lockin ls                   print today's tasks
+  lockin add "Title" [-p high|med|low] [-t 7:30] [-d tomorrow] [-r]
+  lockin done N               tick task number N from `lockin ls`
+  lockin routines             list routines
+  lockin routine "Title" [--daily|--weekdays|--weekends|--days mon,wed|--on DATE] [-t 7:00] [-p high]
+  lockin notify               send due reminders (run by the systemd timer)
+  lockin install-timer        set up reminders every minute via systemd --user
+  lockin waybar               one-line JSON for a waybar custom module
+"""
+from __future__ import annotations
+
+import argparse
+import curses
+import json
+import os
+import shutil
+import subprocess
+import sys
+from datetime import date, datetime
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+for p in (HERE, HERE.parent / "shared"):
+    if (p / "lockin_core.py").exists():
+        sys.path.insert(0, str(p))
+        break
+
+from lockin_core import (DAY_NAMES, PRIORITIES, REPEAT_LABELS, REPEATS, Routine,  # noqa: E402
+                         Store, Task, parse_date, parse_time)
+
+PRI_SHORT = {1: "!!!", 2: "!! ", 3: "!  "}
+PRI_ARG = {"high": 1, "h": 1, "1": 1, "medium": 2, "med": 2, "m": 2, "2": 2, "low": 3, "l": 3, "3": 3}
+
+
+# ════════════════════════════ interactive UI ════════════════════════════
+
+class Colors:
+    ACCENT = 1
+    HIGH = 2
+    MED = 3
+    LOW = 4
+    DIM = 5
+    SEL = 6
+    OK = 7
+    BAR = 8
+
+    @staticmethod
+    def init() -> None:
+        curses.start_color()
+        try:
+            curses.use_default_colors()
+            bg = -1
+        except curses.error:
+            bg = curses.COLOR_BLACK
+        many = curses.COLORS >= 256
+        curses.init_pair(Colors.ACCENT, 141 if many else curses.COLOR_MAGENTA, bg)
+        curses.init_pair(Colors.HIGH, 203 if many else curses.COLOR_RED, bg)
+        curses.init_pair(Colors.MED, 221 if many else curses.COLOR_YELLOW, bg)
+        curses.init_pair(Colors.LOW, 117 if many else curses.COLOR_CYAN, bg)
+        curses.init_pair(Colors.DIM, 244 if many else curses.COLOR_WHITE, bg)
+        curses.init_pair(Colors.SEL, curses.COLOR_WHITE, 237 if many else curses.COLOR_BLUE)
+        curses.init_pair(Colors.OK, 114 if many else curses.COLOR_GREEN, bg)
+        curses.init_pair(Colors.BAR, 250 if many else curses.COLOR_WHITE, 235 if many else curses.COLOR_BLACK)
+
+
+def cp(n: int) -> int:
+    return curses.color_pair(n)
+
+
+PRI_COLOR = {1: Colors.HIGH, 2: Colors.MED, 3: Colors.LOW}
+
+
+def put(win, y: int, x: int, text: str, attr: int = 0) -> None:
+    h, w = win.getmaxyx()
+    if y < 0 or y >= h or x >= w:
+        return
+    text = text[: max(0, w - x - (1 if y == h - 1 else 0))]
+    try:
+        win.addstr(y, x, text, attr)
+    except curses.error:
+        pass
+
+
+class Field:
+    def __init__(self, key, label, kind, value, options=None, visible=lambda f: True, hint=""):
+        self.key, self.label, self.kind, self.value = key, label, kind, value
+        self.options = options or []
+        self.visible = visible
+        self.hint = hint
+        self.cursor = len(value) if isinstance(value, str) else 0
+
+
+class Form:
+    """Small modal form. ↑/↓ or Tab move, ←/→ change a choice, Space toggles, Enter saves, Esc cancels."""
+
+    def __init__(self, title: str, fields: list[Field]):
+        self.title, self.fields = title, fields
+        self.idx = 0
+        self.error = ""
+
+    def values(self) -> dict:
+        return {f.key: f.value for f in self.fields}
+
+    def shown(self) -> list[Field]:
+        vals = self.values()
+        return [f for f in self.fields if f.visible(vals)]
+
+    def draw(self, scr) -> None:
+        H, W = scr.getmaxyx()
+        fields = self.shown()
+        w = min(64, W - 4)
+        h = len(fields) * 2 + 4
+        y0, x0 = max(0, (H - h) // 2), max(0, (W - w) // 2)
+        win = curses.newwin(min(h, H), w, y0, x0)
+        win.bkgd(" ", cp(Colors.BAR))
+        win.erase()
+        hh = min(h, H)
+        put(win, 0, 0, "╭" + "─" * (w - 2) + "╮", cp(Colors.BAR))
+        for yy in range(1, hh - 1):
+            put(win, yy, 0, "│", cp(Colors.BAR))
+            put(win, yy, w - 1, "│", cp(Colors.BAR))
+        try:
+            win.addstr(hh - 1, 0, "╰" + "─" * (w - 2) + "╯", cp(Colors.BAR))
+        except curses.error:
+            pass  # writing the bottom-right cell moves the cursor off-window; harmless
+        put(win, 0, 2, f" {self.title} ", cp(Colors.ACCENT) | curses.A_BOLD | cp(Colors.BAR))
+        self.idx = min(self.idx, len(fields) - 1)
+        cursor_pos = None
+        for i, f in enumerate(fields):
+            y = 2 + i * 2
+            active = i == self.idx
+            lab_attr = (curses.A_BOLD | cp(Colors.ACCENT)) if active else cp(Colors.BAR)
+            put(win, y, 2, f"{f.label:<10}", lab_attr)
+            x = 13
+            if f.kind == "text":
+                box_w = w - x - 3
+                start = max(0, f.cursor - box_w + 1)
+                put(win, y, x, f.value[start:start + box_w].ljust(box_w), curses.A_UNDERLINE | cp(Colors.BAR))
+                if not f.value and f.hint and not active:
+                    put(win, y, x, f.hint[:box_w], cp(Colors.BAR) | curses.A_DIM)
+                if active:
+                    cursor_pos = (y0 + y, x0 + x + f.cursor - start)
+                    if not f.value and f.hint:
+                        put(win, y, x, f.hint[:box_w], cp(Colors.BAR) | curses.A_DIM)
+            elif f.kind == "choice":
+                label = f.options[f.value][1]
+                put(win, y, x, f"‹ {label} ›" if active else f"  {label}  ", (curses.A_REVERSE if active else 0) | cp(Colors.BAR))
+            elif f.kind == "toggle":
+                put(win, y, x, "[x] On" if f.value else "[ ] Off", (curses.A_REVERSE if active else 0) | cp(Colors.BAR))
+            elif f.kind == "days":
+                for d in range(7):
+                    on = d in f.value
+                    attr = cp(Colors.BAR) | (curses.A_BOLD if on else curses.A_DIM)
+                    if active and d == f.cursor:
+                        attr |= curses.A_REVERSE
+                    put(win, y, x + d * 6, f"{'●' if on else '○'}{DAY_NAMES[d]}", attr)
+        help_y = min(h, H) - 2
+        if self.error:
+            put(win, help_y - 1, 2, self.error[: w - 4], cp(Colors.HIGH) | curses.A_BOLD)
+        put(win, help_y, 2, "Enter save · Esc cancel · ↑↓ move · ←→ change · Space toggle"[: w - 4], cp(Colors.BAR) | curses.A_DIM)
+        win.noutrefresh()
+        if cursor_pos:
+            try:
+                curses.curs_set(1)
+                curses.setsyx(*cursor_pos)
+            except curses.error:
+                pass
+        else:
+            try:
+                curses.curs_set(0)
+            except curses.error:
+                pass
+        curses.doupdate()
+
+    def run(self, scr, validate) -> dict | None:
+        while True:
+            self.draw(scr)
+            ch = scr.get_wch()
+            fields = self.shown()
+            f = fields[self.idx]
+            if ch == "\x1b":
+                curses.curs_set(0)
+                return None
+            if ch in ("\n", "\r", curses.KEY_ENTER):
+                try:
+                    result = validate(self.values())
+                except ValueError as e:
+                    self.error = str(e)
+                    continue
+                curses.curs_set(0)
+                return result
+            self.error = ""
+            if ch in (curses.KEY_DOWN, "\t"):
+                self.idx = (self.idx + 1) % len(fields)
+            elif ch in (curses.KEY_UP, curses.KEY_BTAB):
+                self.idx = (self.idx - 1) % len(fields)
+            elif f.kind == "text":
+                if ch in (curses.KEY_BACKSPACE, "\x7f", "\b"):
+                    if f.cursor:
+                        f.value = f.value[: f.cursor - 1] + f.value[f.cursor:]
+                        f.cursor -= 1
+                elif ch == curses.KEY_DC:
+                    f.value = f.value[: f.cursor] + f.value[f.cursor + 1:]
+                elif ch == curses.KEY_LEFT:
+                    f.cursor = max(0, f.cursor - 1)
+                elif ch == curses.KEY_RIGHT:
+                    f.cursor = min(len(f.value), f.cursor + 1)
+                elif ch in (curses.KEY_HOME, "\x01"):
+                    f.cursor = 0
+                elif ch in (curses.KEY_END, "\x05"):
+                    f.cursor = len(f.value)
+                elif ch == "\x15":  # Ctrl+U clears
+                    f.value, f.cursor = "", 0
+                elif isinstance(ch, str) and ch.isprintable():
+                    f.value = f.value[: f.cursor] + ch + f.value[f.cursor:]
+                    f.cursor += 1
+            elif f.kind == "choice":
+                if ch in (curses.KEY_RIGHT, " ", "l"):
+                    f.value = (f.value + 1) % len(f.options)
+                elif ch in (curses.KEY_LEFT, "h"):
+                    f.value = (f.value - 1) % len(f.options)
+            elif f.kind == "toggle":
+                if ch in (" ", curses.KEY_LEFT, curses.KEY_RIGHT, "x"):
+                    f.value = not f.value
+            elif f.kind == "days":
+                if ch in (curses.KEY_RIGHT, "l"):
+                    f.cursor = (f.cursor + 1) % 7
+                elif ch in (curses.KEY_LEFT, "h"):
+                    f.cursor = (f.cursor - 1) % 7
+                elif ch in (" ", "x"):
+                    f.value = sorted(set(f.value) ^ {f.cursor})
+                elif isinstance(ch, str) and ch in "1234567":
+                    f.value = sorted(set(f.value) ^ {int(ch) - 1})
+
+
+PRI_OPTS = [(1, "High"), (2, "Medium"), (3, "Low")]
+REPEAT_OPTS = [(r, REPEAT_LABELS[r]) for r in REPEATS]
+
+
+def task_form(task: Task | None) -> Form:
+    t = task
+    return Form("Edit task" if t else "New task", [
+        Field("title", "Task", "text", t.title if t else "", hint="What do you need to do?"),
+        Field("priority", "Priority", "choice", [p for p, _ in PRI_OPTS].index(t.priority) if t else 1, PRI_OPTS),
+        Field("time", "Time", "text", t.time or "" if t else "", hint="optional, e.g. 7:30 or 6pm"),
+        Field("date", "Date", "text", "" if not t or t.date == date.today().isoformat() else t.date,
+              hint="today · tomorrow · fri · 25/12"),
+        Field("remind", "Reminder", "toggle", t.remind if t else False),
+    ])
+
+
+def validate_task(v: dict) -> dict:
+    title = v["title"].strip()
+    if not title:
+        raise ValueError("Give the task a name")
+    tm = parse_time(v["time"])
+    return dict(title=title, priority=PRI_OPTS[v["priority"]][0], time=tm,
+                date=parse_date(v["date"]), remind=bool(v["remind"] and tm))
+
+
+def routine_form(r: Routine | None) -> Form:
+    return Form("Edit routine" if r else "New routine", [
+        Field("title", "Task", "text", r.title if r else "", hint="e.g. One LeetCode problem"),
+        Field("repeat", "Repeat", "choice", REPEATS.index(r.repeat) if r else 0, REPEAT_OPTS),
+        Field("days", "Days", "days", list(r.days) if r else [0, 2, 4],
+              visible=lambda vals: REPEATS[vals["repeat"]] == "days"),
+        Field("date", "Date", "text", (r.date or "") if r else "", hint="2026-12-25 · 25/12 · fri",
+              visible=lambda vals: REPEATS[vals["repeat"]] == "once"),
+        Field("time", "Time", "text", (r.time or "") if r else "", hint="optional, e.g. 7:00"),
+        Field("priority", "Priority", "choice", [p for p, _ in PRI_OPTS].index(r.priority) if r else 1, PRI_OPTS),
+        Field("remind", "Reminder", "toggle", r.remind if r else True),
+        Field("active", "Active", "toggle", r.active if r else True),
+    ])
+
+
+def validate_routine(v: dict) -> dict:
+    title = v["title"].strip()
+    if not title:
+        raise ValueError("Give the routine a name")
+    repeat = REPEATS[v["repeat"]]
+    out = dict(title=title, repeat=repeat, priority=PRI_OPTS[v["priority"]][0],
+               time=parse_time(v["time"]), remind=bool(v["remind"]), active=bool(v["active"]),
+               days=list(v["days"]) if repeat == "days" else [], date=None)
+    if repeat == "days" and not out["days"]:
+        raise ValueError("Pick at least one day (Space toggles)")
+    if repeat == "once":
+        if not v["date"].strip():
+            raise ValueError("Pick a date for a one-date routine")
+        out["date"] = parse_date(v["date"])
+    if out["remind"] and not out["time"]:
+        raise ValueError("Reminders need a time (or turn Reminder off)")
+    return out
+
+
+class App:
+    TABS = ["Today", "Routines"]
+
+    def __init__(self, scr, store: Store):
+        self.scr, self.store = scr, store
+        self.tab = 0
+        self.sel = [0, 0]
+        self.msg = ""
+        self.confirm: tuple[str, callable] | None = None
+        self.day = date.today()
+
+    @property
+    def sort(self) -> str:
+        return self.store.settings.get("sort", "priority")
+
+    def items(self):
+        if self.tab == 0:
+            return self.store.today_tasks()
+        return sorted(self.store.routines, key=lambda r: (not r.active, r.time or "99", r.title.lower()))
+
+    # ---- drawing ----
+    def draw(self) -> None:
+        s = self.scr
+        s.erase()
+        H, W = s.getmaxyx()
+        today = date.today()
+        put(s, 0, 0, " " * W, cp(Colors.BAR))
+        put(s, 0, 1, "LockIN", cp(Colors.BAR) | curses.A_BOLD | cp(Colors.ACCENT))
+        put(s, 0, 8, today.strftime("· %A %d %B"), cp(Colors.BAR))
+        tasks_today = self.store.today_tasks()
+        done = sum(t.done for t in tasks_today)
+        prog = f"{done}/{len(tasks_today)} done "
+        put(s, 0, max(0, W - len(prog) - 1), prog, cp(Colors.BAR) | (cp(Colors.OK) if tasks_today and done == len(tasks_today) else 0))
+        x = 1
+        for i, name in enumerate(self.TABS):
+            label = f" {name} "
+            put(s, 2, x, label, (curses.A_REVERSE | curses.A_BOLD | cp(Colors.ACCENT)) if i == self.tab else cp(Colors.DIM))
+            x += len(label) + 1
+        if self.tab == 0:
+            info = f"Sort: {'Priority' if self.sort == 'priority' else 'Time'}  (s)"
+            put(s, 2, max(x + 2, W - len(info) - 2), info, cp(Colors.DIM))
+        put(s, 3, 1, "─" * (W - 2), cp(Colors.DIM))
+        items = self.items()
+        top, bottom = 4, H - 3
+        if not items:
+            empty = ("Nothing on today. Press  a  to add a task." if self.tab == 0
+                     else "No routines yet. Press  a  to add one (e.g. daily LeetCode at 7:00).")
+            put(s, top + 2, max(1, (W - len(empty)) // 2), empty, cp(Colors.DIM))
+        sel = self.sel[self.tab] = max(0, min(self.sel[self.tab], len(items) - 1))
+        rows = bottom - top
+        start = max(0, sel - rows + 1)
+        for i, it in enumerate(items[start:start + rows]):
+            idx = start + i
+            y = top + i
+            selected = idx == sel
+            if selected:
+                put(s, y, 0, " " * W, cp(Colors.SEL))
+            base = cp(Colors.SEL) if selected else 0
+            if self.tab == 0:
+                self.draw_task(y, it, base, W, today)
+            else:
+                self.draw_routine(y, it, base, W)
+        put(s, H - 2, 1, "─" * (W - 2), cp(Colors.DIM))
+        if self.confirm:
+            put(s, H - 1, 1, self.confirm[0] + "  (y/n)", cp(Colors.HIGH) | curses.A_BOLD)
+        elif self.msg:
+            put(s, H - 1, 1, self.msg, cp(Colors.OK))
+        else:
+            keys = ("a add  ␣ done  e edit  d delete  s sort  Tab routines  q quit" if self.tab == 0
+                    else "a add  e edit  ␣ on/off  d delete  Tab today  q quit")
+            put(s, H - 1, 1, keys, cp(Colors.DIM))
+        s.noutrefresh()
+        curses.doupdate()
+
+    def draw_task(self, y, t: Task, base, W, today) -> None:
+        box = "[✓]" if t.done else "[ ]"
+        put(self.scr, y, 2, box, base | (cp(Colors.OK) if t.done else 0) | (curses.A_BOLD if not t.done else 0))
+        pri_attr = base | (curses.A_DIM if t.done else cp(PRI_COLOR[t.priority]) | curses.A_BOLD)
+        if base:
+            pri_attr = base | curses.A_BOLD
+        put(self.scr, y, 6, PRI_SHORT[t.priority], pri_attr)
+        right = ""
+        if t.date < today.isoformat():
+            right = "overdue "
+        if t.routine_id:
+            right += "⟳ "
+        if t.remind and t.time and not t.done:
+            right += "◷ "
+        right += t.time or "     "
+        title_w = W - 11 - len(right) - 3
+        title = t.title if len(t.title) <= title_w else t.title[: title_w - 1] + "…"
+        attr = base | (curses.A_DIM if t.done else 0)
+        put(self.scr, y, 10, title, attr)
+        r_attr = base | (cp(Colors.HIGH) if "overdue" in right and not base else (cp(Colors.DIM) if not base else 0))
+        put(self.scr, y, W - len(right) - 2, right, r_attr)
+
+    def draw_routine(self, y, r: Routine, base, W) -> None:
+        put(self.scr, y, 2, "●" if r.active else "○", base | (cp(Colors.OK) if r.active and not base else 0))
+        put(self.scr, y, 4, PRI_SHORT[r.priority], base | (cp(PRI_COLOR[r.priority]) if not base else 0) | curses.A_BOLD)
+        desc = r.describe() + ("" if r.active else "  (paused)")
+        title_w = max(10, W - 9 - len(desc) - 4)
+        title = r.title if len(r.title) <= title_w else r.title[: title_w - 1] + "…"
+        put(self.scr, y, 8, title, base | (0 if r.active else curses.A_DIM))
+        put(self.scr, y, W - len(desc) - 2, desc, base | (cp(Colors.DIM) if not base else 0))
+
+    # ---- actions ----
+    def add(self) -> None:
+        if self.tab == 0:
+            res = task_form(None).run(self.scr, validate_task)
+            if res:
+                self.store.add_task(**res)
+                self.msg = f"Added “{res['title']}”" + ("" if res["date"] == date.today().isoformat() else f" for {res['date']}")
+        else:
+            res = routine_form(None).run(self.scr, validate_routine)
+            if res:
+                r = self.store.add_routine(**res)
+                self.msg = f"Routine saved: {r.title} · {r.describe()}"
+
+    def edit(self, item) -> None:
+        if self.tab == 0:
+            if item.routine_id:
+                self.msg = "This came from a routine: edits apply to today only. Change the routine in Routines."
+            res = task_form(item).run(self.scr, validate_task)
+            if res:
+                self.store.update_task(item.id, **res)
+                self.msg = "Task updated"
+        else:
+            res = routine_form(item).run(self.scr, validate_routine)
+            if res:
+                self.store.update_routine(item.id, **res)
+                self.msg = "Routine updated"
+
+    def handle(self, ch) -> bool:
+        items = self.items()
+        cur = items[self.sel[self.tab]] if items else None
+        if self.confirm:
+            if ch in ("y", "Y"):
+                self.confirm[1]()
+            self.confirm = None
+            return True
+        self.msg = ""
+        if ch in ("q", "Q"):
+            return False
+        if ch in ("\t", curses.KEY_BTAB, "1", "2", "r", "t"):
+            self.tab = {"1": 0, "t": 0, "2": 1, "r": 1}.get(ch, 1 - self.tab)
+        elif ch in (curses.KEY_DOWN, "j"):
+            self.sel[self.tab] = min(len(items) - 1, self.sel[self.tab] + 1)
+        elif ch in (curses.KEY_UP, "k"):
+            self.sel[self.tab] = max(0, self.sel[self.tab] - 1)
+        elif ch in (curses.KEY_HOME, "g"):
+            self.sel[self.tab] = 0
+        elif ch in (curses.KEY_END, "G"):
+            self.sel[self.tab] = len(items) - 1
+        elif ch in ("a", "n", "+"):
+            self.add()
+        elif ch in ("s",) and self.tab == 0:
+            self.store.set_sort("time" if self.sort == "priority" else "priority")
+            self.msg = f"Sorted by {self.sort}"
+        elif cur is None:
+            pass
+        elif ch in (" ", "x", "\n", "\r", curses.KEY_ENTER):
+            if self.tab == 0:
+                if ch in ("\n", "\r", curses.KEY_ENTER):
+                    self.edit(cur)
+                else:
+                    self.store.toggle(cur.id)
+                    left = sum(1 for t in self.store.today_tasks() if not t.done)
+                    self.msg = ("All done for today. Locked in. ✓" if left == 0 else f"{left} left") if not cur.done else ""
+            elif ch in ("\n", "\r", curses.KEY_ENTER):
+                self.edit(cur)
+            else:
+                self.store.update_routine(cur.id, active=not cur.active)
+                self.msg = f"{cur.title}: {'resumed' if not cur.active else 'paused'}"
+        elif ch == "e":
+            self.edit(cur)
+        elif ch in ("d", curses.KEY_DC):
+            if self.tab == 0:
+                self.confirm = (f"Delete “{cur.title}”?", lambda: self.store.delete_task(cur.id))
+            else:
+                self.confirm = (f"Delete routine “{cur.title}” (and its unfinished task today)?",
+                                lambda: self.store.delete_routine(cur.id))
+        elif ch in ("p",) and self.tab == 0:  # cycle priority quickly
+            self.store.update_task(cur.id, priority=cur.priority % 3 + 1)
+        return True
+
+    def run(self) -> None:
+        curses.curs_set(0)
+        self.scr.timeout(30_000)  # wake up to catch midnight / external edits
+        self.store.refresh_day()
+        while True:
+            if date.today() != self.day:
+                self.day = date.today()
+                self.store.refresh_day()
+            self.store.reload_if_changed()
+            self.draw()
+            try:
+                ch = self.scr.get_wch()
+            except curses.error:
+                continue
+            if ch == curses.KEY_RESIZE:
+                continue
+            if not self.handle(ch):
+                break
+
+
+def run_tui(store: Store) -> None:
+    os.environ.setdefault("ESCDELAY", "25")
+
+    def main(scr):
+        Colors.init()
+        scr.keypad(True)
+        App(scr, store).run()
+
+    curses.wrapper(main)
+
+
+# ════════════════════════════ command line ════════════════════════════
+
+def print_today(store: Store) -> None:
+    tasks = store.today_tasks()
+    today = date.today()
+    tty = sys.stdout.isatty()
+    c = (lambda code, s: f"\033[{code}m{s}\033[0m") if tty else (lambda code, s: s)
+    print(c("1;35", "LockIN") + " · " + today.strftime("%A %d %B") +
+          c("2", f"   sorted by {store.settings.get('sort', 'priority')}"))
+    if not tasks:
+        print(c("2", "  Nothing on today."))
+    pc = {1: "1;31", 2: "1;33", 3: "1;36"}
+    for i, t in enumerate(tasks, 1):
+        box = c("32", "[✓]") if t.done else "[ ]"
+        extra = []
+        if t.time:
+            extra.append(t.time)
+        if t.routine_id:
+            extra.append("⟳")
+        if t.date < today.isoformat():
+            extra.append(c("31", "overdue"))
+        title = c("2", t.title) if t.done else t.title
+        print(f"{i:>3}. {box} {c(pc[t.priority], PRI_SHORT[t.priority])} {title}  {c('2', ' '.join(extra))}")
+
+
+def notify(store: Store) -> int:
+    store.refresh_day()
+    due = store.due_reminders()
+    for t in due:
+        body = f"{PRIORITIES[t.priority]} priority · {t.time}" + (" · routine" if t.routine_id else "")
+        urgency = "critical" if t.priority == 1 else "normal"
+        if shutil.which("notify-send"):
+            subprocess.run(["notify-send", "-a", "LockIN", "-u", urgency, f"LockIN: {t.title}", body], check=False)
+        else:
+            print(f"\a⏰ {t.title} ({body})")
+    if due:
+        store.mark_reminded(due)
+    return len(due)
+
+
+def install_timer() -> None:
+    unit_dir = Path.home() / ".config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True, exist_ok=True)
+    exe = shutil.which("lockin") or str(Path(__file__).resolve())
+    (unit_dir / "lockin-notify.service").write_text(
+        "[Unit]\nDescription=LockIN reminders\n\n[Service]\nType=oneshot\n"
+        f"ExecStart={sys.executable} {exe} notify\n")
+    (unit_dir / "lockin-notify.timer").write_text(
+        "[Unit]\nDescription=Check LockIN reminders every minute\n\n[Timer]\n"
+        "OnCalendar=*:*:00\nPersistent=true\nAccuracySec=5s\n\n[Install]\nWantedBy=timers.target\n")
+    subprocess.run(["systemctl", "--user", "daemon-reload"], check=False)
+    r = subprocess.run(["systemctl", "--user", "enable", "--now", "lockin-notify.timer"], check=False)
+    if r.returncode == 0:
+        print("Reminders on: LockIN checks every minute and sends desktop notifications.")
+    else:
+        print("Wrote the timer, but couldn't enable it. Run: systemctl --user enable --now lockin-notify.timer")
+
+
+def waybar(store: Store) -> None:
+    store.refresh_day()
+    tasks = store.today_tasks()
+    left = [t for t in tasks if not t.done]
+    nxt = next(iter(left), None)
+    text = f"🔒 {len(tasks) - len(left)}/{len(tasks)}" + (f" · {nxt.title[:24]}" if nxt else "")
+    tip = "\n".join(f"{'✓' if t.done else '•'} {t.time or '     '}  {t.title}" for t in tasks) or "Nothing today"
+    print(json.dumps({"text": text, "tooltip": tip, "class": "done" if not left else "pending"}))
+
+
+def main(argv=None) -> None:
+    ap = argparse.ArgumentParser(prog="lockin", description="LockIN: today's tasks and routines.",
+                                 formatter_class=argparse.RawDescriptionHelpFormatter,
+                                 epilog="Run with no arguments for the interactive board.")
+    sub = ap.add_subparsers(dest="cmd")
+    sub.add_parser("ls", help="print today's tasks")
+    a = sub.add_parser("add", help="add a task")
+    a.add_argument("title", nargs="+")
+    a.add_argument("-p", "--priority", default="med", choices=sorted(PRI_ARG))
+    a.add_argument("-t", "--time")
+    a.add_argument("-d", "--date", default="today")
+    a.add_argument("-r", "--remind", action="store_true")
+    d = sub.add_parser("done", help="tick (or untick) task N from `lockin ls`")
+    d.add_argument("n", type=int)
+    sub.add_parser("routines", help="list routines")
+    r = sub.add_parser("routine", help="add a routine")
+    r.add_argument("title", nargs="+")
+    g = r.add_mutually_exclusive_group()
+    g.add_argument("--daily", action="store_const", dest="repeat", const="daily")
+    g.add_argument("--weekdays", action="store_const", dest="repeat", const="weekdays")
+    g.add_argument("--weekends", action="store_const", dest="repeat", const="weekends")
+    g.add_argument("--days", help="e.g. mon,wed,fri")
+    g.add_argument("--on", help="one specific date")
+    r.add_argument("-t", "--time")
+    r.add_argument("-p", "--priority", default="med", choices=sorted(PRI_ARG))
+    r.add_argument("--no-remind", action="store_true")
+    sub.add_parser("notify", help="send due reminders (for cron/systemd)")
+    sub.add_parser("install-timer", help="enable reminders via a systemd user timer")
+    sub.add_parser("waybar", help="JSON status for a waybar custom module")
+    args = ap.parse_args(argv)
+
+    store = Store()
+    try:
+        if args.cmd is None:
+            if not sys.stdout.isatty():
+                store.refresh_day()
+                print_today(store)
+            else:
+                run_tui(store)
+        elif args.cmd == "ls":
+            store.refresh_day()
+            print_today(store)
+        elif args.cmd == "add":
+            tm = parse_time(args.time) if args.time else None
+            t = store.add_task(" ".join(args.title), priority=PRI_ARG[args.priority], time=tm,
+                               date=parse_date(args.date), remind=args.remind and bool(tm))
+            print(f"Added: {t.title} ({t.date}{' ' + t.time if t.time else ''})")
+        elif args.cmd == "done":
+            store.refresh_day()
+            tasks = store.today_tasks()
+            if not 1 <= args.n <= len(tasks):
+                sys.exit(f"No task {args.n}. Run `lockin ls` to see numbers.")
+            t = tasks[args.n - 1]
+            was_done = t.done
+            store.toggle(t.id)
+            print(f"{'Not done' if was_done else 'Done'}: {t.title}")
+        elif args.cmd == "routines":
+            if not store.routines:
+                print("No routines yet. Example: lockin routine \"One LeetCode problem\" --daily -t 7:00")
+            for rt in store.routines:
+                print(f"{'●' if rt.active else '○'} {PRI_SHORT[rt.priority]} {rt.title}  —  {rt.describe()}")
+        elif args.cmd == "routine":
+            kw = dict(repeat=args.repeat or "daily", priority=PRI_ARG[args.priority],
+                      time=parse_time(args.time) if args.time else None, remind=not args.no_remind)
+            if args.days:
+                kw["repeat"] = "days"
+                kw["days"] = sorted({[n.lower() for n in DAY_NAMES].index(x.strip()[:3].lower())
+                                     for x in args.days.split(",") if x.strip()})
+            if args.on:
+                kw["repeat"], kw["date"] = "once", parse_date(args.on)
+            rt = store.add_routine(" ".join(args.title), **kw)
+            print(f"Routine saved: {rt.title} — {rt.describe()}")
+            if rt.remind and rt.time:
+                print("Tip: run `lockin install-timer` once so reminders pop up even when LockIN is closed.")
+        elif args.cmd == "notify":
+            notify(store)
+        elif args.cmd == "install-timer":
+            install_timer()
+        elif args.cmd == "waybar":
+            waybar(store)
+    except ValueError as e:
+        sys.exit(str(e))
+
+
+if __name__ == "__main__":
+    main()

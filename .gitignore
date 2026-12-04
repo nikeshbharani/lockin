@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+windows/build/
+windows/dist/
+windows/*.spec

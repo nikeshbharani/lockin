@@ -1,0 +1,115 @@
+# LockIN
+
+A simple daily checklist with routines. Open it and you see **today's tasks, in order**. That's it.
+
+- **Today**: everything you need to do today. Tick it off. Sort by **Priority** (default) or **Time**.
+- **Routines**: things that repeat. Set one up once and it lands on your Today board by itself:
+  every day, weekdays, weekends, chosen days (e.g. Mon/Wed/Fri) or one specific date, with an optional
+  time and reminder.
+- Dark theme everywhere. Desktop widget on Windows, waybar module on Linux.
+
+| Version | Folder | Tech |
+|---|---|---|
+| Linux terminal | `terminal/` | Python 3 + curses (standard library only) |
+| Windows desktop | `windows/` | Python 3 + Tkinter, built to a single `.exe` |
+
+Both apps share the same core (`shared/lockin_core.py`) and the same JSON data format, so a data file
+can be copied between machines. An Android version is planned.
+
+## How the board works
+
+- Every morning (and whenever you open the app), each active routine that matches today adds **one** task
+  to the board. Delete it and it stays gone for the day; it comes back on the next matching day.
+- Unfinished routine tasks from yesterday disappear (today's copy replaces them).
+  Unfinished **one-off** tasks carry over and are marked **overdue**.
+- Finished tasks sink to the bottom. Priority sort: High → Medium → Low, then by time.
+  Time sort: earliest first, untimed tasks after.
+- Editing a routine also updates today's copy if you haven't finished it yet.
+
+---
+
+## Linux terminal
+
+```bash
+cd terminal
+./install.sh --timer     # installs `lockin` to ~/.local/bin and turns on reminders
+lockin                   # open the board
+```
+
+**Keys** (also shown at the bottom of the screen)
+
+| Key | Today | Routines |
+|---|---|---|
+| `a` | add task | add routine |
+| `Space` | done / not done | pause / resume |
+| `Enter` or `e` | edit | edit |
+| `d` | delete | delete |
+| `s` | switch sort: priority ↔ time | |
+| `p` | cycle priority | |
+| `Tab` | switch tab | switch tab |
+| `↑↓` / `jk` | move | move |
+| `q` | quit | quit |
+
+In a form: `↑↓`/`Tab` move between fields, `←→` change a choice, `Space` toggles, `Enter` saves, `Esc` cancels.
+Times can be typed as `7`, `7:30`, `0730`, `19:00` or `7pm`. Dates as `today`, `tomorrow`, `fri`,
+`+3`, `25/12` or `2026-12-25`.
+
+**Commands** (handy in scripts or your shell startup)
+
+```bash
+lockin ls                                             # print today's board
+lockin add "Reply to recruiter" -p high -t 18:00 -r   # -r = reminder
+lockin add "Plan trip" -d fri
+lockin done 2                                         # tick task 2 from `lockin ls`
+lockin routine "One LeetCode problem" --daily -t 7:00 -p high
+lockin routine "Long run" --weekends -t 8am
+lockin routine "Gym" --days mon,wed,fri -t 6:30
+lockin routine "Dentist" --on 2026-12-18 -t 14:00
+lockin routines
+```
+
+**Reminders**: `lockin install-timer` adds a systemd user timer that runs `lockin notify` every minute
+and sends desktop notifications through `notify-send`. Missed reminders (laptop asleep) are sent on wake.
+
+**Waybar widget** (add to your waybar config):
+
+```json
+"custom/lockin": {
+  "exec": "lockin waybar",
+  "return-type": "json",
+  "interval": 60,
+  "on-click": "alacritty -e lockin"
+}
+```
+
+Data: `~/.local/share/lockin/data.json` (set `LOCKIN_HOME` to use another folder).
+
+## Windows desktop
+
+**Run from source**: install Python 3.10+ from python.org, then double-click `windows/run.bat`.
+
+**Build a single .exe**: double-click `windows/build.bat`. It produces `windows/dist/LockIN.exe`.
+
+**Use**
+- Type in the box at the top and press **Enter** to add a task for today. Click **+** for priority,
+  time, date and reminder.
+- Click a circle to finish a task, click a task to edit it, right-click for quick actions.
+- **Routines** tab: add and edit routines. The **On/Paused** pill pauses one.
+- **Widget** (top right): a small, always-on-top, draggable panel with today's open tasks that you can
+  tick off. Closing the main window switches to the widget so reminders keep working.
+- **Settings → Start with Windows** opens LockIN as the widget when you log in. Turn this on so
+  reminders are never missed.
+- Reminders show a Windows notification plus a popup in the corner with **Mark done**.
+- Shortcuts: `Ctrl+N` new, `Ctrl+1`/`Ctrl+2` switch tabs, `Ctrl+S` switch sort.
+
+Data: `%APPDATA%\LockIN\data.json`.
+
+---
+
+## Tests
+
+```bash
+cd shared && python3 -m unittest -v test_lockin_core
+```
+
+Covers parsing, every repeat rule, once-per-day spawning, delete-stays-deleted, carry-over, sorting and reminders.

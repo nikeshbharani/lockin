@@ -1,0 +1,382 @@
+"""LockIN core: data model, storage, routine scheduling and sorting.
+
+Shared by the Linux terminal app and the Windows desktop app.
+Pure standard library.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import uuid
+from dataclasses import asdict, dataclass, field
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+PRIORITIES = {1: "High", 2: "Medium", 3: "Low"}
+REPEATS = ["daily", "weekdays", "weekends", "days", "once"]
+REPEAT_LABELS = {
+    "daily": "Every day",
+    "weekdays": "Weekdays (Mon-Fri)",
+    "weekends": "Weekends (Sat-Sun)",
+    "days": "Chosen days",
+    "once": "One date",
+}
+DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+SORT_MODES = ["priority", "time"]
+
+
+def _new_id() -> str:
+    return uuid.uuid4().hex[:12]
+
+
+def today_str(d: date | None = None) -> str:
+    return (d or date.today()).isoformat()
+
+
+def parse_time(text: str) -> str | None:
+    """Accept '7', '7:30', '0730', '19:05', '7pm', '7:30am'. Returns 'HH:MM' or None."""
+    t = text.strip().lower().replace(" ", "").replace(".", ":")
+    if not t:
+        return None
+    suffix = None
+    if t.endswith(("am", "pm")):
+        suffix, t = t[-2:], t[:-2]
+    if ":" in t:
+        h, _, m = t.partition(":")
+    elif len(t) in (3, 4) and t.isdigit():
+        h, m = t[:-2], t[-2:]
+    else:
+        h, m = t, "0"
+    if not (h.isdigit() and m.isdigit()):
+        raise ValueError(f"Can't read time '{text}'. Try 7:30 or 19:30")
+    hh, mm = int(h), int(m)
+    if suffix:
+        if not 1 <= hh <= 12:
+            raise ValueError(f"Can't read time '{text}'")
+        hh = hh % 12 + (12 if suffix == "pm" else 0)
+    if not (0 <= hh <= 23 and 0 <= mm <= 59):
+        raise ValueError(f"Can't read time '{text}'. Try 7:30 or 19:30")
+    return f"{hh:02d}:{mm:02d}"
+
+
+def parse_date(text: str, base: date | None = None) -> str:
+    """Accept 'today', 'tomorrow', 'YYYY-MM-DD', 'DD/MM', '+3' (days from now), weekday names."""
+    base = base or date.today()
+    t = text.strip().lower()
+    if t in ("", "today", "t"):
+        return base.isoformat()
+    if t in ("tomorrow", "tmr", "tm"):
+        return (base + timedelta(days=1)).isoformat()
+    if t.startswith("+") and t[1:].isdigit():
+        return (base + timedelta(days=int(t[1:]))).isoformat()
+    for i, n in enumerate(DAY_NAMES):
+        if t[:3] == n.lower():
+            ahead = (i - base.weekday()) % 7 or 7
+            return (base + timedelta(days=ahead)).isoformat()
+    try:
+        return date.fromisoformat(t).isoformat()
+    except ValueError:
+        pass
+    for sep in ("/", "-", "."):
+        parts = t.split(sep)
+        if len(parts) in (2, 3) and all(p.isdigit() for p in parts):
+            d, m = int(parts[0]), int(parts[1])
+            y = int(parts[2]) if len(parts) == 3 else base.year
+            if y < 100:
+                y += 2000
+            try:
+                res = date(y, m, d)
+            except ValueError:
+                break
+            if len(parts) == 2 and res < base:
+                res = date(y + 1, m, d)
+            return res.isoformat()
+    raise ValueError(f"Can't read date '{text}'. Try 2026-12-25, 25/12, tomorrow, +3 or fri")
+
+
+def fmt_time(hhmm: str | None) -> str:
+    return hhmm or "--:--"
+
+
+@dataclass
+class Task:
+    title: str
+    date: str = field(default_factory=today_str)
+    priority: int = 2
+    time: str | None = None
+    remind: bool = False
+    done: bool = False
+    routine_id: str | None = None
+    notes: str = ""
+    id: str = field(default_factory=_new_id)
+    created: str = field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
+    reminded: bool = False
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Task":
+        known = {k: v for k, v in d.items() if k in cls.__dataclass_fields__}
+        return cls(**known)
+
+
+@dataclass
+class Routine:
+    title: str
+    repeat: str = "daily"          # daily | weekdays | weekends | days | once
+    days: list[int] = field(default_factory=list)   # 0=Mon..6=Sun, used when repeat == "days"
+    date: str | None = None        # used when repeat == "once"
+    priority: int = 2
+    time: str | None = None
+    remind: bool = True
+    active: bool = True
+    notes: str = ""
+    id: str = field(default_factory=_new_id)
+    last_spawned: str | None = None  # date this routine last put a task on the board
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Routine":
+        known = {k: v for k, v in d.items() if k in cls.__dataclass_fields__}
+        return cls(**known)
+
+    def occurs_on(self, d: date) -> bool:
+        if not self.active:
+            return False
+        wd = d.weekday()
+        if self.repeat == "daily":
+            return True
+        if self.repeat == "weekdays":
+            return wd < 5
+        if self.repeat == "weekends":
+            return wd >= 5
+        if self.repeat == "days":
+            return wd in self.days
+        if self.repeat == "once":
+            return self.date == d.isoformat()
+        return False
+
+    def describe(self) -> str:
+        if self.repeat == "days":
+            when = ", ".join(DAY_NAMES[i] for i in sorted(self.days)) or "No days chosen"
+        elif self.repeat == "once":
+            when = f"On {self.date}"
+        else:
+            when = REPEAT_LABELS[self.repeat]
+        if self.time:
+            when += f" at {self.time}"
+        if self.remind and self.time:
+            when += " (reminder)"
+        return when
+
+    def next_occurrence(self, after: date) -> date | None:
+        for i in range(0, 8):
+            d = after + timedelta(days=i)
+            if self.occurs_on(d):
+                return d
+        if self.repeat == "once" and self.date:
+            dd = date.fromisoformat(self.date)
+            return dd if dd >= after and self.active else None
+        return None
+
+
+def sort_tasks(tasks: list[Task], mode: str = "priority") -> list[Task]:
+    """Unfinished first. 'priority': High->Low, then time, then created.
+    'time': timed tasks earliest first, untimed after, then priority."""
+    def key(t: Task):
+        timed = 0 if t.time else 1
+        if mode == "time":
+            return (t.done, timed, t.time or "", t.priority, t.created)
+        return (t.done, t.priority, timed, t.time or "", t.created)
+    return sorted(tasks, key=key)
+
+
+def default_data_dir() -> Path:
+    env = os.environ.get("LOCKIN_HOME")
+    if env:
+        return Path(env)
+    if sys.platform.startswith("win"):
+        return Path(os.environ.get("APPDATA", Path.home())) / "LockIN"
+    xdg = os.environ.get("XDG_DATA_HOME")
+    return (Path(xdg) if xdg else Path.home() / ".local" / "share") / "lockin"
+
+
+class Store:
+    """Loads/saves data.json and applies routine rules."""
+
+    VERSION = 1
+
+    def __init__(self, path: Path | None = None):
+        self.path = Path(path) if path else default_data_dir() / "data.json"
+        self.tasks: list[Task] = []
+        self.routines: list[Routine] = []
+        self.settings: dict = {"sort": "priority"}
+        self._mtime = 0.0
+        self.load()
+
+    # ---------- persistence ----------
+    def load(self) -> None:
+        if not self.path.exists():
+            return
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            backup = self.path.with_suffix(".corrupt.json")
+            try:
+                self.path.replace(backup)
+            except OSError:
+                pass
+            return
+        self.tasks = [Task.from_dict(t) for t in raw.get("tasks", [])]
+        self.routines = [Routine.from_dict(r) for r in raw.get("routines", [])]
+        self.settings.update(raw.get("settings", {}))
+        self._mtime = self.path.stat().st_mtime
+
+    def reload_if_changed(self) -> bool:
+        """Pick up edits made by another LockIN process (e.g. terminal + notifier)."""
+        try:
+            m = self.path.stat().st_mtime
+        except OSError:
+            return False
+        if m != self._mtime:
+            self.load()
+            return True
+        return False
+
+    def save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        data = {
+            "version": self.VERSION,
+            "settings": self.settings,
+            "routines": [asdict(r) for r in self.routines],
+            "tasks": [asdict(t) for t in self.tasks],
+        }
+        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".data-", suffix=".json")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+        os.replace(tmp, self.path)
+        self._mtime = self.path.stat().st_mtime
+
+    # ---------- daily board ----------
+    def refresh_day(self, today: date | None = None) -> bool:
+        """Put today's routine tasks on the board and tidy old ones. Safe to call often.
+
+        - Each active routine that occurs today adds exactly one task (tracked by last_spawned,
+          so deleting it from today's board doesn't make it come back).
+        - Unfinished routine tasks from earlier days are dropped (today's copy replaces them).
+        - Unfinished one-off tasks from earlier days carry over (shown as overdue).
+        - Finished tasks older than 30 days are cleaned up.
+        """
+        today = today or date.today()
+        ts = today.isoformat()
+        changed = False
+        for r in self.routines:
+            if r.last_spawned != ts and r.occurs_on(today):
+                self.tasks.append(Task(title=r.title, date=ts, priority=r.priority, time=r.time,
+                                       remind=r.remind and bool(r.time), routine_id=r.id,
+                                       notes=r.notes))
+                r.last_spawned = ts
+                changed = True
+            if r.repeat == "once" and r.date and r.date < ts and r.active:
+                r.active = False  # one-date routine has passed
+                changed = True
+        cutoff = (today - timedelta(days=30)).isoformat()
+        keep = []
+        for t in self.tasks:
+            if t.routine_id and t.date < ts and not t.done:
+                changed = True
+                continue
+            if t.done and t.date < cutoff:
+                changed = True
+                continue
+            keep.append(t)
+        self.tasks = keep
+        if changed:
+            self.save()
+        return changed
+
+    def today_tasks(self, today: date | None = None, mode: str | None = None) -> list[Task]:
+        ts = (today or date.today()).isoformat()
+        items = [t for t in self.tasks if t.date == ts or (t.date < ts and not t.done)]
+        return sort_tasks(items, mode or self.settings.get("sort", "priority"))
+
+    def upcoming_tasks(self, today: date | None = None) -> list[Task]:
+        ts = (today or date.today()).isoformat()
+        return sorted([t for t in self.tasks if t.date > ts], key=lambda t: (t.date, t.time or "99"))
+
+    # ---------- edits ----------
+    def add_task(self, title: str, **kw) -> Task:
+        t = Task(title=title.strip(), **kw)
+        self.tasks.append(t)
+        self.save()
+        return t
+
+    def toggle(self, task_id: str) -> None:
+        for t in self.tasks:
+            if t.id == task_id:
+                t.done = not t.done
+        self.save()
+
+    def update_task(self, task_id: str, **kw) -> None:
+        for t in self.tasks:
+            if t.id == task_id:
+                for k, v in kw.items():
+                    setattr(t, k, v)
+                if "time" in kw or "date" in kw:
+                    t.reminded = False
+        self.save()
+
+    def delete_task(self, task_id: str) -> None:
+        self.tasks = [t for t in self.tasks if t.id != task_id]
+        self.save()
+
+    def add_routine(self, title: str, **kw) -> Routine:
+        r = Routine(title=title.strip(), **kw)
+        self.routines.append(r)
+        self.save()
+        self.refresh_day()
+        return r
+
+    def update_routine(self, routine_id: str, **kw) -> None:
+        for r in self.routines:
+            if r.id == routine_id:
+                for k, v in kw.items():
+                    setattr(r, k, v)
+                # keep today's copy in step with the routine
+                for t in self.tasks:
+                    if t.routine_id == r.id and t.date == today_str() and not t.done:
+                        t.title, t.priority, t.time, t.notes = r.title, r.priority, r.time, r.notes
+                        t.remind = r.remind and bool(r.time)
+                        t.reminded = False
+                if not r.occurs_on(date.today()):
+                    self.tasks = [t for t in self.tasks
+                                  if not (t.routine_id == r.id and t.date == today_str() and not t.done)]
+                    if r.last_spawned == today_str():
+                        r.last_spawned = None
+        self.save()
+        self.refresh_day()
+
+    def delete_routine(self, routine_id: str, remove_today: bool = True) -> None:
+        self.routines = [r for r in self.routines if r.id != routine_id]
+        if remove_today:
+            self.tasks = [t for t in self.tasks
+                          if not (t.routine_id == routine_id and not t.done)]
+        self.save()
+
+    def set_sort(self, mode: str) -> None:
+        self.settings["sort"] = mode
+        self.save()
+
+    def due_reminders(self, now: datetime | None = None) -> list[Task]:
+        """Tasks for today whose reminder time has arrived and haven't been notified yet."""
+        now = now or datetime.now()
+        ts, hm = now.date().isoformat(), now.strftime("%H:%M")
+        return [t for t in self.tasks
+                if t.remind and t.time and not t.done and not t.reminded
+                and t.date == ts and t.time <= hm]
+
+    def mark_reminded(self, tasks: list[Task]) -> None:
+        ids = {t.id for t in tasks}
+        for t in self.tasks:
+            if t.id in ids:
+                t.reminded = True
+        self.save()
