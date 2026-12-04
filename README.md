@@ -36,6 +36,9 @@ cd terminal
 lockin                   # open the board
 ```
 
+The Today tab shows open tasks at the top; finished ones move to the **Done** section in the bottom
+third, ticked and struck through.
+
 **Keys** (also shown at the bottom of the screen)
 
 | Key | Today | Routines |

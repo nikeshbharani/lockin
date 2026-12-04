@@ -20,6 +20,7 @@ import os
 import shutil
 import subprocess
 import sys
+import unicodedata
 from datetime import date, datetime
 from pathlib import Path
 
@@ -87,11 +88,32 @@ def cp(n: int) -> int:
 PRI_COLOR = {1: Colors.HIGH, 2: Colors.MED, 3: Colors.LOW}
 
 
+def clip(text: str, n: int) -> str:
+    """First n visible characters; combining marks (like the strikethrough stroke) take no space."""
+    out, seen = [], 0
+    for ch in text:
+        if not unicodedata.combining(ch):
+            if seen == n:
+                break
+            seen += 1
+        out.append(ch)
+    return "".join(out)
+
+
+def vlen(text: str) -> int:
+    return sum(1 for ch in text if not unicodedata.combining(ch))
+
+
+def strike(text: str) -> str:
+    """Strikethrough via U+0336 (combining long stroke): curses has no strikethrough attribute."""
+    return "".join(ch + "\u0336" for ch in text)
+
+
 def put(win, y: int, x: int, text: str, attr: int = 0) -> None:
     h, w = win.getmaxyx()
     if y < 0 or y >= h or x >= w:
         return
-    text = text[: max(0, w - x - (1 if y == h - 1 else 0))]
+    text = clip(text, max(0, w - x - (1 if y == h - 1 else 0)))
     try:
         win.addstr(y, x, text, attr)
     except curses.error:
@@ -352,25 +374,13 @@ class App:
             put(s, 2, max(x + 2, W - len(info) - 2), info, cp(Colors.DIM))
         put(s, 3, 1, "─" * (W - 2), cp(Colors.DIM))
         items = self.items()
-        top, bottom = 4, H - 3
-        if not items:
-            empty = ("Nothing on today. Press  a  to add a task." if self.tab == 0
-                     else "No routines yet. Press  a  to add one (e.g. daily LeetCode at 7:00).")
-            put(s, top + 2, max(1, (W - len(empty)) // 2), empty, cp(Colors.DIM))
+        top, bottom = 4, H - 2
         sel = self.sel[self.tab] = max(0, min(self.sel[self.tab], len(items) - 1))
-        rows = bottom - top
-        start = max(0, sel - rows + 1)
-        for i, it in enumerate(items[start:start + rows]):
-            idx = start + i
-            y = top + i
-            selected = idx == sel
-            if selected:
-                put(s, y, 0, " " * W, cp(Colors.SEL))
-            base = cp(Colors.SEL) if selected else 0
-            if self.tab == 0:
-                self.draw_task(y, it, base, W, today)
-            else:
-                self.draw_routine(y, it, base, W)
+        if self.tab == 0:
+            self.draw_today(items, sel, top, bottom, W, today)
+        else:
+            self.draw_list(items, sel, top, bottom, W, self.draw_routine,
+                           "No routines yet. Press  a  to add one (e.g. daily LeetCode at 7:00).")
         put(s, H - 2, 1, "─" * (W - 2), cp(Colors.DIM))
         if self.confirm:
             put(s, H - 1, 1, self.confirm[0] + "  (y/n)", cp(Colors.HIGH) | curses.A_BOLD)
@@ -383,36 +393,93 @@ class App:
         s.noutrefresh()
         curses.doupdate()
 
-    def draw_task(self, y, t: Task, base, W, today) -> None:
-        box = "[✓]" if t.done else "[ ]"
-        put(self.scr, y, 2, box, ((cp(Colors.OK_SEL) if base else cp(Colors.OK)) | curses.A_BOLD) if t.done else (base | curses.A_BOLD))
-        pri_attr = base | (curses.A_DIM if t.done else cp(PRI_COLOR[t.priority]) | curses.A_BOLD)
-        if base:
-            pri_attr = base | curses.A_BOLD
+    def draw_list(self, items, sel, top, bottom, W, draw_row, empty="", offset=0) -> None:
+        """Rows top..bottom-1, scrolled so the selection (global index sel; this list starts at
+        global index `offset`) stays visible."""
+        rows = bottom - top
+        if rows <= 0:
+            return
+        if not items:
+            if empty:
+                put(self.scr, top + min(1, rows - 1), max(1, (W - vlen(empty)) // 2), empty, cp(Colors.DIM))
+            return
+        local = sel - offset
+        start = max(0, local - rows + 1) if 0 <= local < len(items) else 0
+        for i, it in enumerate(items[start:start + rows]):
+            y = top + i
+            selected = start + i == local
+            if selected:
+                put(self.scr, y, 0, " " * W, cp(Colors.SEL))
+            draw_row(y, it, selected, W)
+        if start > 0:
+            put(self.scr, top, W - 2, "↑", cp(Colors.DIM))
+        if start + rows < len(items):
+            put(self.scr, bottom - 1, W - 2, "↓", cp(Colors.DIM))
+
+    def draw_today(self, tasks, sel, top, bottom, W, today) -> None:
+        """Open tasks get the top ~70%; finished ones sit in a Done section in the bottom ~30%."""
+        open_ = [t for t in tasks if not t.done]
+        done = [t for t in tasks if t.done]
+        rows = bottom - top
+        done_h = max(2, round(rows * 0.3))          # includes the "Done" divider line
+        open_h = rows - done_h
+        row = lambda y, t, selected, W: self.draw_task(y, t, selected, W, today)
+        if not tasks:
+            empty = "Nothing on today. Press  a  to add a task."
+        elif not open_:
+            empty = "All done for today. Locked in. ✓"
+        else:
+            empty = ""
+        self.draw_list(open_, sel, top, top + open_h, W, row, empty)
+        y = top + open_h
+        label = f" Done ({len(done)}) "
+        put(self.scr, y, 1, "──" + " " * len(label) + "─" * max(0, W - 5 - len(label)), cp(Colors.DIM))
+        put(self.scr, y, 3, label, cp(Colors.OK) | curses.A_BOLD)
+        self.draw_list(done, sel, y + 1, bottom, W, row,
+                       "Finished tasks land here." if not done else "", offset=len(open_))
+
+    def draw_task(self, y, t: Task, selected: bool, W, today) -> None:
+        sel_pair = cp(Colors.SEL) if selected else 0
+        if t.done:
+            put(self.scr, y, 2, "[✓]", (cp(Colors.OK_SEL) if selected else cp(Colors.OK)) | curses.A_BOLD)
+        else:
+            put(self.scr, y, 2, "[ ]", sel_pair | curses.A_BOLD)
+        if t.done:
+            pri_attr = sel_pair | curses.A_DIM if selected else cp(Colors.DIM)
+        else:
+            pri_attr = (sel_pair if selected else cp(PRI_COLOR[t.priority])) | curses.A_BOLD
         put(self.scr, y, 6, PRI_SHORT[t.priority], pri_attr)
+        overdue = t.date < today.isoformat() and not t.done
         right = ""
-        if t.date < today.isoformat():
+        if overdue:
             right = "overdue "
         if t.routine_id:
             right += "⟳ "
         if t.remind and t.time and not t.done:
             right += "◷ "
         right += t.time or "     "
-        title_w = W - 11 - len(right) - 3
+        title_w = max(4, W - 11 - len(right) - 3)
         title = t.title if len(t.title) <= title_w else t.title[: title_w - 1] + "…"
-        attr = base | (curses.A_DIM if t.done else 0)
-        put(self.scr, y, 10, title, attr)
-        r_attr = base | (cp(Colors.HIGH) if "overdue" in right and not base else (cp(Colors.DIM) if not base else 0))
+        if t.done:
+            put(self.scr, y, 10, strike(title), sel_pair | curses.A_DIM if selected else cp(Colors.DIM))
+        else:
+            put(self.scr, y, 10, title, sel_pair)
+        if selected:
+            r_attr = sel_pair
+        else:
+            r_attr = cp(Colors.HIGH) if overdue else cp(Colors.DIM)
         put(self.scr, y, W - len(right) - 2, right, r_attr)
 
-    def draw_routine(self, y, r: Routine, base, W) -> None:
-        put(self.scr, y, 2, "●" if r.active else "○", base | (cp(Colors.OK) if r.active and not base else 0))
-        put(self.scr, y, 4, PRI_SHORT[r.priority], base | (cp(PRI_COLOR[r.priority]) if not base else 0) | curses.A_BOLD)
+    def draw_routine(self, y, r: Routine, selected: bool, W) -> None:
+        sel_pair = cp(Colors.SEL) if selected else 0
+        dot_attr = sel_pair if selected else (cp(Colors.OK) if r.active else cp(Colors.DIM))
+        put(self.scr, y, 2, "●" if r.active else "○", dot_attr)
+        put(self.scr, y, 4, PRI_SHORT[r.priority], (sel_pair if selected else cp(PRI_COLOR[r.priority])) | curses.A_BOLD)
         desc = r.describe() + ("" if r.active else "  (paused)")
         title_w = max(10, W - 9 - len(desc) - 4)
         title = r.title if len(r.title) <= title_w else r.title[: title_w - 1] + "…"
-        put(self.scr, y, 8, title, base | (0 if r.active else curses.A_DIM))
-        put(self.scr, y, W - len(desc) - 2, desc, base | (cp(Colors.DIM) if not base else 0))
+        put(self.scr, y, 8, title, sel_pair | (0 if r.active else curses.A_DIM))
+        put(self.scr, y, W - len(desc) - 2, desc, sel_pair if selected else cp(Colors.DIM))
 
     # ---- actions ----
     def add(self) -> None:
@@ -474,9 +541,13 @@ class App:
                 if ch in ("\n", "\r", curses.KEY_ENTER):
                     self.edit(cur)
                 else:
+                    just_ticked = not cur.done  # toggle() changes cur in place, so read it first
                     self.store.toggle(cur.id)
                     left = sum(1 for t in self.store.today_tasks() if not t.done)
-                    self.msg = ("All done for today. Locked in. ✓" if left == 0 else f"{left} left") if not cur.done else ""
+                    if just_ticked:
+                        if left:  # stay in the open list rather than jumping into Done
+                            self.sel[0] = min(self.sel[0], left - 1)
+                        self.msg = "All done for today. Locked in. ✓" if left == 0 else f"{left} left"
             elif ch in ("\n", "\r", curses.KEY_ENTER):
                 self.edit(cur)
             else:
