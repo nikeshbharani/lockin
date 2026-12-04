@@ -47,6 +47,13 @@ class Colors:
     SEL = 6
     OK = 7
     BAR = 8
+    ACCENT_BAR = 9   # accent text on the top bar / form background
+    OK_BAR = 10
+    HIGH_BAR = 11
+    OK_SEL = 12      # green tick on the selected row
+
+    # A curses colour pair is stored in the attribute bits, so `cp(A) | cp(B)` silently becomes
+    # some other (often undefined → black-on-black) pair. Every combination needs its own pair.
 
     @staticmethod
     def init() -> None:
@@ -64,7 +71,13 @@ class Colors:
         curses.init_pair(Colors.DIM, 244 if many else curses.COLOR_WHITE, bg)
         curses.init_pair(Colors.SEL, curses.COLOR_WHITE, 237 if many else curses.COLOR_BLUE)
         curses.init_pair(Colors.OK, 114 if many else curses.COLOR_GREEN, bg)
-        curses.init_pair(Colors.BAR, 250 if many else curses.COLOR_WHITE, 235 if many else curses.COLOR_BLACK)
+        bar_bg = 235 if many else curses.COLOR_BLACK
+        sel_bg = 237 if many else curses.COLOR_BLUE
+        curses.init_pair(Colors.BAR, 250 if many else curses.COLOR_WHITE, bar_bg)
+        curses.init_pair(Colors.ACCENT_BAR, 141 if many else curses.COLOR_MAGENTA, bar_bg)
+        curses.init_pair(Colors.OK_BAR, 114 if many else curses.COLOR_GREEN, bar_bg)
+        curses.init_pair(Colors.HIGH_BAR, 203 if many else curses.COLOR_RED, bar_bg)
+        curses.init_pair(Colors.OK_SEL, 114 if many else curses.COLOR_GREEN, sel_bg)
 
 
 def cp(n: int) -> int:
@@ -127,13 +140,13 @@ class Form:
             win.addstr(hh - 1, 0, "╰" + "─" * (w - 2) + "╯", cp(Colors.BAR))
         except curses.error:
             pass  # writing the bottom-right cell moves the cursor off-window; harmless
-        put(win, 0, 2, f" {self.title} ", cp(Colors.ACCENT) | curses.A_BOLD | cp(Colors.BAR))
+        put(win, 0, 2, f" {self.title} ", cp(Colors.ACCENT_BAR) | curses.A_BOLD)
         self.idx = min(self.idx, len(fields) - 1)
         cursor_pos = None
         for i, f in enumerate(fields):
             y = 2 + i * 2
             active = i == self.idx
-            lab_attr = (curses.A_BOLD | cp(Colors.ACCENT)) if active else cp(Colors.BAR)
+            lab_attr = (curses.A_BOLD | cp(Colors.ACCENT_BAR)) if active else cp(Colors.BAR)
             put(win, y, 2, f"{f.label:<10}", lab_attr)
             x = 13
             if f.kind == "text":
@@ -160,7 +173,7 @@ class Form:
                     put(win, y, x + d * 6, f"{'●' if on else '○'}{DAY_NAMES[d]}", attr)
         help_y = min(h, H) - 2
         if self.error:
-            put(win, help_y - 1, 2, self.error[: w - 4], cp(Colors.HIGH) | curses.A_BOLD)
+            put(win, help_y - 1, 2, self.error[: w - 4], cp(Colors.HIGH_BAR) | curses.A_BOLD)
         put(win, help_y, 2, "Enter save · Esc cancel · ↑↓ move · ←→ change · Space toggle"[: w - 4], cp(Colors.BAR) | curses.A_DIM)
         win.noutrefresh()
         if cursor_pos:
@@ -323,12 +336,12 @@ class App:
         H, W = s.getmaxyx()
         today = date.today()
         put(s, 0, 0, " " * W, cp(Colors.BAR))
-        put(s, 0, 1, "LockIN", cp(Colors.BAR) | curses.A_BOLD | cp(Colors.ACCENT))
+        put(s, 0, 1, "LockIN", cp(Colors.ACCENT_BAR) | curses.A_BOLD)
         put(s, 0, 8, today.strftime("· %A %d %B"), cp(Colors.BAR))
         tasks_today = self.store.today_tasks()
         done = sum(t.done for t in tasks_today)
         prog = f"{done}/{len(tasks_today)} done "
-        put(s, 0, max(0, W - len(prog) - 1), prog, cp(Colors.BAR) | (cp(Colors.OK) if tasks_today and done == len(tasks_today) else 0))
+        put(s, 0, max(0, W - len(prog) - 1), prog, cp(Colors.OK_BAR) if tasks_today and done == len(tasks_today) else cp(Colors.BAR))
         x = 1
         for i, name in enumerate(self.TABS):
             label = f" {name} "
@@ -372,7 +385,7 @@ class App:
 
     def draw_task(self, y, t: Task, base, W, today) -> None:
         box = "[✓]" if t.done else "[ ]"
-        put(self.scr, y, 2, box, base | (cp(Colors.OK) if t.done else 0) | (curses.A_BOLD if not t.done else 0))
+        put(self.scr, y, 2, box, ((cp(Colors.OK_SEL) if base else cp(Colors.OK)) | curses.A_BOLD) if t.done else (base | curses.A_BOLD))
         pri_attr = base | (curses.A_DIM if t.done else cp(PRI_COLOR[t.priority]) | curses.A_BOLD)
         if base:
             pri_attr = base | curses.A_BOLD
