@@ -4,7 +4,7 @@ import unittest
 from datetime import date, datetime
 from pathlib import Path
 
-from lockin_core import Routine, Store, parse_date, parse_time, sort_tasks, Task
+from lockin_core import Routine, Store, fmt_stamp, ordinal, parse_date, parse_time, sort_tasks, Task
 
 THU = date(2026, 12, 3)   # Thursday
 SAT = date(2026, 12, 5)   # Saturday
@@ -27,6 +27,15 @@ class ParsingTests(unittest.TestCase):
         for bad in ("25:00", "7:61", "abc", "13pm"):
             with self.assertRaises(ValueError):
                 parse_time(bad)
+
+    def test_stamps(self):
+        self.assertEqual([ordinal(n) for n in (1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 31)],
+                         ["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "23rd", "31st"])
+        self.assertEqual(fmt_stamp("2026-12-05T12:53:10", THU), "5th Dec 12:53")
+        self.assertEqual(fmt_stamp("2025-11-28T09:10:00", THU), "28th Nov 2025 09:10")
+        self.assertEqual(fmt_stamp("2026-12-03T00:00:00", THU), "3rd Dec 00:00")
+        self.assertEqual(fmt_stamp(None), "")
+        self.assertEqual(fmt_stamp("garbage"), "garbage")
 
     def test_dates(self):
         self.assertEqual(parse_date("today", THU), "2026-12-03")
@@ -90,6 +99,37 @@ class RoutineTests(Base):
         again = Store(self.store.path)
         again.refresh_day(THU)
         self.assertEqual(len(again.today_tasks(THU)), 1)
+
+
+class TimestampTests(Base):
+    def test_manual_task_is_stamped_when_added(self):
+        before = datetime.now().isoformat(timespec="seconds")
+        t = self.store.add_task("Buy milk")
+        self.assertTrue(before <= t.created <= datetime.now().isoformat(timespec="seconds"))
+
+    def test_routine_task_is_stamped_midnight_on_later_days(self):
+        self.store.routines.append(Routine("LeetCode", "daily", created="2026-12-01T15:42:10"))
+        self.store.refresh_day(THU)
+        self.assertEqual(self.store.today_tasks(THU)[0].created, "2026-12-03T00:00:00")
+
+    def test_routine_task_uses_creation_time_on_the_day_it_was_made(self):
+        self.store.routines.append(Routine("LeetCode", "daily", created="2026-12-03T15:42:10"))
+        self.store.refresh_day(THU)
+        self.assertEqual(self.store.today_tasks(THU)[0].created, "2026-12-03T15:42:10")
+        self.store.refresh_day(date(2026, 12, 4))
+        self.assertEqual(self.store.today_tasks(date(2026, 12, 4))[0].created, "2026-12-04T00:00:00")
+
+    def test_add_routine_stamps_routine_and_todays_task(self):
+        r = self.store.add_routine("Read", repeat="daily")
+        task = next(t for t in self.store.tasks if t.routine_id == r.id)
+        self.assertIsNotNone(r.created)
+        self.assertEqual(task.created, r.created)
+
+    def test_old_routine_without_created_gets_midnight(self):
+        self.store.routines.append(Routine.from_dict({"title": "Old", "repeat": "daily"}))
+        self.store.refresh_day(THU)
+        self.assertIsNone(self.store.routines[0].created)
+        self.assertEqual(self.store.today_tasks(THU)[0].created, "2026-12-03T00:00:00")
 
 
 class BoardTests(Base):

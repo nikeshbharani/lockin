@@ -100,6 +100,24 @@ def fmt_time(hhmm: str | None) -> str:
     return hhmm or "--:--"
 
 
+def ordinal(n: int) -> str:
+    """1 -> 1st, 2 -> 2nd, 11 -> 11th, 22 -> 22nd."""
+    suffix = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"
+
+
+def fmt_stamp(iso: str | None, today: date | None = None) -> str:
+    """'2026-12-05T12:53:10' -> '5th Dec 12:53' (year added when it isn't this year)."""
+    if not iso:
+        return ""
+    try:
+        dt = datetime.fromisoformat(iso)
+    except ValueError:
+        return iso
+    year = "" if dt.year == (today or date.today()).year else f" {dt.year}"
+    return f"{ordinal(dt.day)} {dt.strftime('%b')}{year} {dt.strftime('%H:%M')}"
+
+
 @dataclass
 class Task:
     title: str
@@ -133,6 +151,7 @@ class Routine:
     notes: str = ""
     id: str = field(default_factory=_new_id)
     last_spawned: str | None = None  # date this routine last put a task on the board
+    created: str | None = None       # when the routine was made; None for routines saved before this field existed
 
     @classmethod
     def from_dict(cls, d: dict) -> "Routine":
@@ -271,9 +290,12 @@ class Store:
         changed = False
         for r in self.routines:
             if r.last_spawned != ts and r.occurs_on(today):
+                # A routine's task counts as added at the start of its day (00:00), except on the
+                # day the routine itself was created, when it was really added at that moment.
+                created = r.created if r.created and r.created[:10] == ts else f"{ts}T00:00:00"
                 self.tasks.append(Task(title=r.title, date=ts, priority=r.priority, time=r.time,
                                        remind=r.remind and bool(r.time), routine_id=r.id,
-                                       notes=r.notes))
+                                       notes=r.notes, created=created))
                 r.last_spawned = ts
                 changed = True
             if r.repeat == "once" and r.date and r.date < ts and r.active:
@@ -330,6 +352,7 @@ class Store:
         self.save()
 
     def add_routine(self, title: str, **kw) -> Routine:
+        kw.setdefault("created", datetime.now().isoformat(timespec="seconds"))
         r = Routine(title=title.strip(), **kw)
         self.routines.append(r)
         self.save()

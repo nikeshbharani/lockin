@@ -21,7 +21,7 @@ import shutil
 import subprocess
 import sys
 import unicodedata
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -31,7 +31,7 @@ for p in (HERE, HERE.parent / "shared"):
         break
 
 from lockin_core import (DAY_NAMES, PRIORITIES, REPEAT_LABELS, REPEATS, Routine,  # noqa: E402
-                         Store, Task, parse_date, parse_time)
+                         Store, Task, fmt_stamp, parse_date, parse_time)
 
 PRI_SHORT = {1: "!!!", 2: "!! ", 3: "!  "}
 PRI_ARG = {"high": 1, "h": 1, "1": 1, "medium": 2, "med": 2, "m": 2, "2": 2, "low": 3, "l": 3, "3": 3}
@@ -121,19 +121,26 @@ def put(win, y: int, x: int, text: str, attr: int = 0) -> None:
 
 
 class Field:
-    def __init__(self, key, label, kind, value, options=None, visible=lambda f: True, hint=""):
+    def __init__(self, key, label, kind, value, options=None, visible=lambda f: True, hint="",
+                 beside=False, placeholder="", help=""):
         self.key, self.label, self.kind, self.value = key, label, kind, value
         self.options = options or []
         self.visible = visible
         self.hint = hint
+        self.beside = beside          # may sit to the right of the text field above it
+        self.placeholder = placeholder  # shown in the empty input line, e.g. --:--
+        self.help = help                # shown in the form's help line while this field is active
         self.cursor = len(value) if isinstance(value, str) else 0
 
 
 class Form:
     """Small modal form. ↑/↓ or Tab move, ←/→ change a choice, Space toggles, Enter saves, Esc cancels."""
 
-    def __init__(self, title: str, fields: list[Field]):
+    WIDE = 56  # form width needed to put paired text fields side by side (terminal ≥ 60 columns)
+
+    def __init__(self, title: str, fields: list[Field], info: list[tuple[str, str]] | None = None):
         self.title, self.fields = title, fields
+        self.info = [(k, v) for k, v in (info or []) if v]  # read-only lines under the fields
         self.idx = 0
         self.error = ""
 
@@ -144,16 +151,64 @@ class Form:
         vals = self.values()
         return [f for f in self.fields if f.visible(vals)]
 
+    def rows(self, fields: list[Field], w: int) -> list[list[Field]]:
+        """Group fields into lines: a `beside` text field joins the text field above it if the form is wide enough."""
+        rows: list[list[Field]] = []
+        for f in fields:
+            prev = rows[-1] if rows else None
+            if (f.beside and f.kind == "text" and w >= self.WIDE
+                    and prev is not None and len(prev) == 1 and prev[0].kind == "text"):
+                prev.append(f)
+            else:
+                rows.append([f])
+        return rows
+
+    def draw_field(self, win, f: Field, y, lx, label_w, vx, vw, active) -> tuple[int, int] | None:
+        """Draws one field; returns the text cursor position (window coords) if it should show."""
+        lab_attr = (curses.A_BOLD | cp(Colors.ACCENT_BAR)) if active else cp(Colors.BAR)
+        put(win, y, lx, f"{f.label:<{label_w}}", lab_attr)
+        vw = max(1, vw)
+        if f.kind == "text":
+            start = max(0, f.cursor - vw + 1)
+            put(win, y, vx, f.value[start:start + vw].ljust(vw), curses.A_UNDERLINE | cp(Colors.BAR))
+            if not f.value:
+                if f.placeholder:  # part of the input line: same underline, just dimmed
+                    put(win, y, vx, f.placeholder[:vw], curses.A_UNDERLINE | curses.A_DIM | cp(Colors.BAR))
+                elif f.hint:
+                    put(win, y, vx, f.hint[:vw], cp(Colors.BAR) | curses.A_DIM)
+            return (y, vx + f.cursor - start) if active else None
+        if f.kind == "choice":
+            label = f.options[f.value][1]
+            put(win, y, vx, f"‹ {label} ›" if active else f"  {label}  ", (curses.A_REVERSE if active else 0) | cp(Colors.BAR))
+        elif f.kind == "toggle":
+            put(win, y, vx, "[x] On" if f.value else "[ ] Off", (curses.A_REVERSE if active else 0) | cp(Colors.BAR))
+        elif f.kind == "days":
+            for d in range(7):
+                on = d in f.value
+                attr = cp(Colors.BAR) | (curses.A_BOLD if on else curses.A_DIM)
+                if active and d == f.cursor:
+                    attr |= curses.A_REVERSE
+                put(win, y, vx + d * 6, f"{'●' if on else '○'}{DAY_NAMES[d]}", attr)
+        return None
+
     def draw(self, scr) -> None:
         H, W = scr.getmaxyx()
         fields = self.shown()
+        self.idx = min(self.idx, len(fields) - 1)
         w = min(64, W - 4)
-        h = len(fields) * 2 + 4
+        rows = self.rows(fields, w)
+        n = len(rows) + len(self.info)
+        gap = 2 if n * 2 + 4 <= H else 1          # squeeze the blank lines out on short terminals
+        h = n * gap + 4 + (1 if gap == 1 else 0)
         y0, x0 = max(0, (H - h) // 2), max(0, (W - w) // 2)
-        win = curses.newwin(min(h, H), w, y0, x0)
+        hh = min(h, H)
+        # Repaint the board behind the form, so nothing is left over when the form shrinks
+        # (e.g. Repeat → "One date") or the terminal is resized.
+        scr.touchwin()
+        scr.noutrefresh()
+        win = curses.newwin(hh, w, y0, x0)
         win.bkgd(" ", cp(Colors.BAR))
         win.erase()
-        hh = min(h, H)
         put(win, 0, 0, "╭" + "─" * (w - 2) + "╮", cp(Colors.BAR))
         for yy in range(1, hh - 1):
             put(win, yy, 0, "│", cp(Colors.BAR))
@@ -163,42 +218,36 @@ class Form:
         except curses.error:
             pass  # writing the bottom-right cell moves the cursor off-window; harmless
         put(win, 0, 2, f" {self.title} ", cp(Colors.ACCENT_BAR) | curses.A_BOLD)
-        self.idx = min(self.idx, len(fields) - 1)
+        active_f = fields[self.idx]
         cursor_pos = None
-        for i, f in enumerate(fields):
-            y = 2 + i * 2
-            active = i == self.idx
-            lab_attr = (curses.A_BOLD | cp(Colors.ACCENT_BAR)) if active else cp(Colors.BAR)
-            put(win, y, 2, f"{f.label:<10}", lab_attr)
-            x = 13
-            if f.kind == "text":
-                box_w = w - x - 3
-                start = max(0, f.cursor - box_w + 1)
-                put(win, y, x, f.value[start:start + box_w].ljust(box_w), curses.A_UNDERLINE | cp(Colors.BAR))
-                if not f.value and f.hint and not active:
-                    put(win, y, x, f.hint[:box_w], cp(Colors.BAR) | curses.A_DIM)
-                if active:
-                    cursor_pos = (y0 + y, x0 + x + f.cursor - start)
-                    if not f.value and f.hint:
-                        put(win, y, x, f.hint[:box_w], cp(Colors.BAR) | curses.A_DIM)
-            elif f.kind == "choice":
-                label = f.options[f.value][1]
-                put(win, y, x, f"‹ {label} ›" if active else f"  {label}  ", (curses.A_REVERSE if active else 0) | cp(Colors.BAR))
-            elif f.kind == "toggle":
-                put(win, y, x, "[x] On" if f.value else "[ ] Off", (curses.A_REVERSE if active else 0) | cp(Colors.BAR))
-            elif f.kind == "days":
-                for d in range(7):
-                    on = d in f.value
-                    attr = cp(Colors.BAR) | (curses.A_BOLD if on else curses.A_DIM)
-                    if active and d == f.cursor:
-                        attr |= curses.A_REVERSE
-                    put(win, y, x + d * 6, f"{'●' if on else '○'}{DAY_NAMES[d]}", attr)
-        help_y = min(h, H) - 2
+        y = 2
+        for row in rows:
+            if len(row) == 1:
+                cells = [(row[0], 2, 10, 13, w - 16)]
+            else:  # two half-width columns; the left one stays on the usual label/value grid
+                colgap = 3
+                cw = (w - 4 - colgap) // 2
+                left, right = row
+                rx = 2 + cw + colgap
+                rlw = len(right.label) + 1
+                cells = [(left, 2, 10, 13, cw - 11),
+                         (right, rx, rlw, rx + rlw, w - 3 - rx - rlw)]
+            for f, lx, lw, vx, vw in cells:
+                pos = self.draw_field(win, f, y, lx, lw, vx, vw, f is active_f)
+                if pos:
+                    cursor_pos = (y0 + pos[0], x0 + pos[1])
+            y += gap
+        for label, value in self.info:
+            put(win, y, 2, f"{label:<10}", cp(Colors.BAR) | curses.A_DIM)
+            put(win, y, 13, value, cp(Colors.BAR) | curses.A_DIM)
+            y += gap
+        help_y = hh - 2
         if self.error:
             put(win, help_y - 1, 2, self.error[: w - 4], cp(Colors.HIGH_BAR) | curses.A_BOLD)
-        put(win, help_y, 2, "Enter save · Esc cancel · ↑↓ move · ←→ change · Space toggle"[: w - 4], cp(Colors.BAR) | curses.A_DIM)
+        help_text = active_f.help or "Enter save · Esc cancel · ↑↓ move · ←→ change · Space toggle"
+        put(win, help_y, 2, help_text[: w - 4], cp(Colors.BAR) | curses.A_DIM)
         win.noutrefresh()
-        if cursor_pos:
+        if cursor_pos and cursor_pos[0] < y0 + hh - 1:
             try:
                 curses.curs_set(1)
                 curses.setsyx(*cursor_pos)
@@ -283,16 +332,28 @@ PRI_OPTS = [(1, "High"), (2, "Medium"), (3, "Low")]
 REPEAT_OPTS = [(r, REPEAT_LABELS[r]) for r in REPEATS]
 
 
+def edit_date(iso: str) -> str:
+    """How an existing task's date appears in the edit form: words for today/tomorrow, else the ISO date
+    (unambiguous: '01/12' on an overdue task would parse as next year)."""
+    today = date.today()
+    if iso == today.isoformat():
+        return "today"
+    if iso == (today + timedelta(days=1)).isoformat():
+        return "tomorrow"
+    return iso
+
+
 def task_form(task: Task | None) -> Form:
     t = task
     return Form("Edit task" if t else "New task", [
         Field("title", "Task", "text", t.title if t else "", hint="What do you need to do?"),
         Field("priority", "Priority", "choice", [p for p, _ in PRI_OPTS].index(t.priority) if t else 1, PRI_OPTS),
-        Field("time", "Time", "text", t.time or "" if t else "", hint="optional, e.g. 7:30 or 6pm"),
-        Field("date", "Date", "text", "" if not t or t.date == date.today().isoformat() else t.date,
-              hint="today · tomorrow · fri · 25/12"),
+        Field("date", "Date", "text", edit_date(t.date) if t else "",
+              placeholder="--/--", help="Date: today · tomorrow · fri · +3 · 25/12 · empty = today"),
+        Field("time", "Time", "text", t.time or "" if t else "", placeholder="--:--",
+              help="Time: 7 · 7:30 · 0730 · 19:00 · 6pm (empty = any time)", beside=True),
         Field("remind", "Reminder", "toggle", t.remind if t else False),
-    ])
+    ], info=[("Added", fmt_stamp(t.created))] if t else None)
 
 
 def validate_task(v: dict) -> dict:
@@ -310,9 +371,10 @@ def routine_form(r: Routine | None) -> Form:
         Field("repeat", "Repeat", "choice", REPEATS.index(r.repeat) if r else 0, REPEAT_OPTS),
         Field("days", "Days", "days", list(r.days) if r else [0, 2, 4],
               visible=lambda vals: REPEATS[vals["repeat"]] == "days"),
-        Field("date", "Date", "text", (r.date or "") if r else "", hint="2026-12-25 · 25/12 · fri",
-              visible=lambda vals: REPEATS[vals["repeat"]] == "once"),
-        Field("time", "Time", "text", (r.time or "") if r else "", hint="optional, e.g. 7:00"),
+        Field("date", "Date", "text", (r.date or "") if r else "", placeholder="--/--",
+              help="Date: tomorrow · fri · +3 · 25/12 · 2026-12-25", visible=lambda vals: REPEATS[vals["repeat"]] == "once"),
+        Field("time", "Time", "text", (r.time or "") if r else "", placeholder="--:--",
+              help="Time: 7 · 7:30 · 0730 · 19:00 · 6pm (empty = any time)", beside=True),
         Field("priority", "Priority", "choice", [p for p, _ in PRI_OPTS].index(r.priority) if r else 1, PRI_OPTS),
         Field("remind", "Reminder", "toggle", r.remind if r else True),
         Field("active", "Active", "toggle", r.active if r else True),
