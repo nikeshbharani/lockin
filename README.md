@@ -32,7 +32,7 @@ can be copied between machines. An Android version is planned.
 
 ```bash
 cd terminal
-./install.sh --timer     # installs `lockin` to ~/.local/bin and turns on reminders
+./install.sh             # installs `lockin` to ~/.local/bin and turns on reminders
 lockin                   # open the board
 ```
 
@@ -71,8 +71,14 @@ lockin routine "Dentist" --on 2026-12-18 -t 14:00
 lockin routines
 ```
 
-**Reminders**: `lockin install-timer` adds a systemd user timer that runs `lockin notify` every minute
-and sends desktop notifications through `notify-send`. Missed reminders (laptop asleep) are sent on wake.
+**Reminders** are on as soon as you install. `install.sh` sets up a systemd user timer that runs
+`lockin notify` every minute and pops up a desktop notification (`notify-send`) when a task is due,
+whether the board is open or not. Each reminder pops up once, at its set time; one missed while the
+laptop was asleep or off is skipped, not sent late.
+
+- Don't want them? `./install.sh --no-timer`, or turn them off later with `lockin remove-timer`.
+- Turn them back on with `lockin install-timer`. While they're off, the board's footer says so.
+- No systemd (WSL, containers, some distros)? Install still works; it prints a cron line to use instead.
 
 **Waybar widget** (add to your waybar config):
 

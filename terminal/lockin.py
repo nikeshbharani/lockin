@@ -8,7 +8,8 @@
   lockin routines             list routines
   lockin routine "Title" [--daily|--weekdays|--weekends|--days mon,wed|--on DATE] [-t 7:00] [-p high]
   lockin notify               send due reminders (run by the systemd timer)
-  lockin install-timer        set up reminders every minute via systemd --user
+  lockin install-timer        turn reminders on (install.sh does this for you)
+  lockin remove-timer         turn reminders off
   lockin waybar               one-line JSON for a waybar custom module
 """
 from __future__ import annotations
@@ -20,6 +21,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import unicodedata
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -410,6 +412,20 @@ class App:
         self.msg = ""
         self.confirm: tuple[str, callable] | None = None
         self.day = date.today()
+        self._reminders: bool | None = None
+        self._reminders_checked = 0.0
+
+    def reminders_off_warning(self) -> bool:
+        """Reminders are switched off but something is set to remind: worth telling the user."""
+        now = time.monotonic()
+        if not self._reminders_checked or now - self._reminders_checked >= 30:
+            self._reminders = reminders_running()
+            self._reminders_checked = now
+        if self._reminders is not False:
+            return False
+        today = date.today().isoformat()
+        return (any(t.remind and t.time and not t.done and t.date >= today for t in self.store.tasks)
+                or any(r.active and r.remind and r.time for r in self.store.routines))
 
     @property
     def sort(self) -> str:
@@ -451,6 +467,8 @@ class App:
             self.draw_list(items, sel, top, bottom, W, self.draw_routine,
                            "No routines yet. Press  a  to add one (e.g. daily LeetCode at 7:00).")
         put(s, H - 2, 1, "─" * (W - 2), cp(Colors.DIM))
+        if self.reminders_off_warning():
+            put(s, H - 2, 3, " Reminders are off · run: lockin install-timer ", cp(Colors.MED) | curses.A_BOLD)
         if self.confirm:
             put(s, H - 1, 1, self.confirm[0] + "  (y/n)", cp(Colors.HIGH) | curses.A_BOLD)
         elif self.msg:
@@ -705,22 +723,69 @@ def notify(store: Store) -> int:
     return len(due)
 
 
-def install_timer() -> None:
-    unit_dir = Path.home() / ".config" / "systemd" / "user"
-    unit_dir.mkdir(parents=True, exist_ok=True)
-    exe = shutil.which("lockin") or str(Path(__file__).resolve())
-    (unit_dir / "lockin-notify.service").write_text(
+UNIT_DIR = Path.home() / ".config" / "systemd" / "user"
+UNITS = ("lockin-notify.service", "lockin-notify.timer")
+
+
+def systemd_user_available() -> bool:
+    """True if this machine runs systemd and a user session manager we can talk to."""
+    if not shutil.which("systemctl") or not Path("/run/systemd/system").is_dir():
+        return False
+    r = subprocess.run(["systemctl", "--user", "show-environment"], capture_output=True, check=False)
+    return r.returncode == 0
+
+
+def install_timer() -> bool:
+    """Run `lockin notify` every minute via a systemd user timer. Returns True if reminders are on."""
+    if not systemd_user_available():
+        print("Reminders not enabled: no systemd user session (common on WSL, containers, some distros).\n"
+              "To get them anyway, run `lockin notify` every minute, e.g. this cron line:\n"
+              f"  * * * * * {sys.executable} {Path(__file__).resolve()} notify")
+        return False
+    UNIT_DIR.mkdir(parents=True, exist_ok=True)
+    script = Path(__file__).resolve()  # the real file, not whichever `lockin` is first on PATH
+    (UNIT_DIR / "lockin-notify.service").write_text(
         "[Unit]\nDescription=LockIN reminders\n\n[Service]\nType=oneshot\n"
-        f"ExecStart={sys.executable} {exe} notify\n")
-    (unit_dir / "lockin-notify.timer").write_text(
+        f"ExecStart={sys.executable} {script} notify\n")
+    (UNIT_DIR / "lockin-notify.timer").write_text(
         "[Unit]\nDescription=Check LockIN reminders every minute\n\n[Timer]\n"
         "OnCalendar=*:*:00\nPersistent=true\nAccuracySec=5s\n\n[Install]\nWantedBy=timers.target\n")
     subprocess.run(["systemctl", "--user", "daemon-reload"], check=False)
-    r = subprocess.run(["systemctl", "--user", "enable", "--now", "lockin-notify.timer"], check=False)
-    if r.returncode == 0:
-        print("Reminders on: LockIN checks every minute and sends desktop notifications.")
-    else:
-        print("Wrote the timer, but couldn't enable it. Run: systemctl --user enable --now lockin-notify.timer")
+    r = subprocess.run(["systemctl", "--user", "enable", "--now", "lockin-notify.timer"],
+                       capture_output=True, text=True, check=False)
+    if r.returncode != 0:
+        print("Reminders not enabled: the timer couldn't start (" + (r.stderr.strip() or "unknown error") + ").\n"
+              "To retry: systemctl --user enable --now lockin-notify.timer")
+        return False
+    print("Reminders on: a desktop pop-up when a task is due (checked every minute).\n"
+          "To turn them off: lockin remove-timer")
+    if not shutil.which("notify-send"):
+        print("Note: `notify-send` isn't installed, so pop-ups can't show yet (install libnotify).")
+    return True
+
+
+def reminders_running() -> bool | None:
+    """True/False if the reminder timer is/isn't running; None when we can't tell (no systemd —
+    the user may run `lockin notify` from cron instead, so don't claim reminders are off)."""
+    if not systemd_user_available():
+        return None
+    r = subprocess.run(["systemctl", "--user", "is-active", "--quiet", "lockin-notify.timer"], check=False)
+    return r.returncode == 0
+
+
+def remove_timer() -> None:
+    if shutil.which("systemctl"):
+        subprocess.run(["systemctl", "--user", "disable", "--now", "lockin-notify.timer"],
+                       capture_output=True, check=False)
+    removed = False
+    for name in UNITS:
+        if (UNIT_DIR / name).exists():
+            (UNIT_DIR / name).unlink()
+            removed = True
+    if shutil.which("systemctl"):
+        subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True, check=False)
+    print("Reminders off.\nTo turn them back on: lockin install-timer" if removed
+          else "Reminders were already off.\nTo turn them on: lockin install-timer")
 
 
 def waybar(store: Store) -> None:
@@ -760,7 +825,8 @@ def main(argv=None) -> None:
     r.add_argument("-p", "--priority", default="med", choices=sorted(PRI_ARG))
     r.add_argument("--no-remind", action="store_true")
     sub.add_parser("notify", help="send due reminders (for cron/systemd)")
-    sub.add_parser("install-timer", help="enable reminders via a systemd user timer")
+    sub.add_parser("install-timer", help="turn reminders on (systemd user timer, done by install.sh)")
+    sub.add_parser("remove-timer", help="turn reminders off")
     sub.add_parser("waybar", help="JSON status for a waybar custom module")
     args = ap.parse_args(argv)
 
@@ -805,12 +871,15 @@ def main(argv=None) -> None:
                 kw["repeat"], kw["date"] = "once", parse_date(args.on)
             rt = store.add_routine(" ".join(args.title), **kw)
             print(f"Routine saved: {rt.title} — {rt.describe()}")
-            if rt.remind and rt.time:
-                print("Tip: run `lockin install-timer` once so reminders pop up even when LockIN is closed.")
+            timer = UNIT_DIR / "lockin-notify.timer"
+            if rt.remind and rt.time and not timer.exists():
+                print("Tip: reminders aren't on yet. Run `lockin install-timer` so they pop up.")
         elif args.cmd == "notify":
             notify(store)
         elif args.cmd == "install-timer":
-            install_timer()
+            sys.exit(0 if install_timer() else 1)
+        elif args.cmd == "remove-timer":
+            remove_timer()
         elif args.cmd == "waybar":
             waybar(store)
     except ValueError as e:
