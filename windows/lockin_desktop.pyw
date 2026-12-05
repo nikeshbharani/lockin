@@ -641,8 +641,7 @@ class Reminder(tk.Toplevel):
         toast(f"LockIN: {t.title}", f"{t.time} · {PRIORITIES[t.priority]} priority")
 
     def done(self):
-        if not self.t.done:
-            self.app.store.toggle(self.t.id)
+        self.app.store.update_task(self.t.id, done=True)  # set, not toggle: it may be ticked elsewhere already
         self.app.render()
         self.destroy()
 

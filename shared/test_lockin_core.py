@@ -153,7 +153,35 @@ class BoardTests(Base):
         due = self.store.due_reminders(datetime(2026, 12, 3, 9, 0))
         self.assertEqual([d.id for d in due], [t.id])
         self.store.mark_reminded(due)
-        self.assertEqual(self.store.due_reminders(datetime(2026, 12, 3, 9, 5)), [])
+        self.assertEqual(self.store.due_reminders(datetime(2026, 12, 3, 9, 1)), [])
+
+    def test_reminder_only_at_its_time_not_caught_up_later(self):
+        self.store.add_task("Morning", date="2026-12-03", time="09:00", remind=True)
+        self.store.add_task("Now", date="2026-12-03", time="15:00", remind=True)
+        due = self.store.due_reminders(datetime(2026, 12, 3, 15, 0, 4))
+        self.assertEqual([t.title for t in due], ["Now"])  # 09:00 is long past: no late pop-up
+
+    def test_reminder_survives_a_late_check(self):
+        self.store.add_task("Now", date="2026-12-03", time="15:00", remind=True)
+        self.assertEqual(len(self.store.due_reminders(datetime(2026, 12, 3, 15, 1, 30))), 1)
+        self.assertEqual(self.store.due_reminders(datetime(2026, 12, 3, 15, 2, 1)), [])
+
+    def test_reminder_just_before_midnight(self):
+        self.store.add_task("Late", date="2026-12-03", time="23:59", remind=True)
+        self.assertEqual(len(self.store.due_reminders(datetime(2026, 12, 4, 0, 0, 5))), 1)
+
+    def test_edits_from_another_process_are_not_overwritten(self):
+        board = Store(self.store.path)            # e.g. the TUI, opened earlier
+        t = board.add_task("Reply to recruiter", time="15:00", remind=True)
+        other = Store(self.store.path)            # e.g. `lockin notify` or `lockin add`
+        other.mark_reminded([next(x for x in other.tasks if x.id == t.id)])
+        other.add_task("Added from the CLI")
+        board.toggle(t.id)                        # the board acts on its old copy
+        final = Store(self.store.path)
+        mine = next(x for x in final.tasks if x.id == t.id)
+        self.assertTrue(mine.done)
+        self.assertTrue(mine.reminded)
+        self.assertIn("Added from the CLI", [x.title for x in final.tasks])
 
 
 if __name__ == "__main__":

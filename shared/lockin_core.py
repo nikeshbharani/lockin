@@ -118,6 +118,7 @@ def fmt_stamp(iso: str | None, today: date | None = None) -> str:
     return f"{ordinal(dt.day)} {dt.strftime('%b')}{year} {dt.strftime('%H:%M')}"
 
 
+
 @dataclass
 class Task:
     title: str
@@ -285,6 +286,7 @@ class Store:
         - Unfinished one-off tasks from earlier days carry over (shown as overdue).
         - Finished tasks older than 30 days are cleaned up.
         """
+        self.reload_if_changed()  # pick up edits from other LockIN processes first
         today = today or date.today()
         ts = today.isoformat()
         changed = False
@@ -327,18 +329,21 @@ class Store:
 
     # ---------- edits ----------
     def add_task(self, title: str, **kw) -> Task:
+        self.reload_if_changed()  # pick up edits from other LockIN processes first
         t = Task(title=title.strip(), **kw)
         self.tasks.append(t)
         self.save()
         return t
 
     def toggle(self, task_id: str) -> None:
+        self.reload_if_changed()  # pick up edits from other LockIN processes first
         for t in self.tasks:
             if t.id == task_id:
                 t.done = not t.done
         self.save()
 
     def update_task(self, task_id: str, **kw) -> None:
+        self.reload_if_changed()  # pick up edits from other LockIN processes first
         for t in self.tasks:
             if t.id == task_id:
                 for k, v in kw.items():
@@ -348,10 +353,12 @@ class Store:
         self.save()
 
     def delete_task(self, task_id: str) -> None:
+        self.reload_if_changed()  # pick up edits from other LockIN processes first
         self.tasks = [t for t in self.tasks if t.id != task_id]
         self.save()
 
     def add_routine(self, title: str, **kw) -> Routine:
+        self.reload_if_changed()  # pick up edits from other LockIN processes first
         kw.setdefault("created", datetime.now().isoformat(timespec="seconds"))
         r = Routine(title=title.strip(), **kw)
         self.routines.append(r)
@@ -360,6 +367,7 @@ class Store:
         return r
 
     def update_routine(self, routine_id: str, **kw) -> None:
+        self.reload_if_changed()  # pick up edits from other LockIN processes first
         for r in self.routines:
             if r.id == routine_id:
                 for k, v in kw.items():
@@ -379,6 +387,7 @@ class Store:
         self.refresh_day()
 
     def delete_routine(self, routine_id: str, remove_today: bool = True) -> None:
+        self.reload_if_changed()  # pick up edits from other LockIN processes first
         self.routines = [r for r in self.routines if r.id != routine_id]
         if remove_today:
             self.tasks = [t for t in self.tasks
@@ -386,18 +395,30 @@ class Store:
         self.save()
 
     def set_sort(self, mode: str) -> None:
+        self.reload_if_changed()  # pick up edits from other LockIN processes first
         self.settings["sort"] = mode
         self.save()
 
+    REMIND_WINDOW = timedelta(minutes=2)
+
     def due_reminders(self, now: datetime | None = None) -> list[Task]:
-        """Tasks for today whose reminder time has arrived and haven't been notified yet."""
+        """Tasks whose reminder time is now: within the last REMIND_WINDOW (so a check that runs a
+        minute late still catches it). Older, unsent reminders are skipped rather than sent late."""
         now = now or datetime.now()
-        ts, hm = now.date().isoformat(), now.strftime("%H:%M")
-        return [t for t in self.tasks
-                if t.remind and t.time and not t.done and not t.reminded
-                and t.date == ts and t.time <= hm]
+        due = []
+        for t in self.tasks:
+            if not (t.remind and t.time) or t.done or t.reminded:
+                continue
+            try:
+                at = datetime.strptime(f"{t.date} {t.time}", "%Y-%m-%d %H:%M")
+            except ValueError:
+                continue
+            if now - self.REMIND_WINDOW <= at <= now:
+                due.append(t)
+        return due
 
     def mark_reminded(self, tasks: list[Task]) -> None:
+        self.reload_if_changed()  # pick up edits from other LockIN processes first
         ids = {t.id for t in tasks}
         for t in self.tasks:
             if t.id in ids:
