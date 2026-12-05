@@ -1,82 +1,79 @@
-"""Generates lockin.ico and lockin.png (violet tile, white padlock with a check). Stdlib only."""
-import math
+"""Generates lockin.png and lockin.ico: the TUI's done checkbox "[✓]" drawn with the terminal font
+(JetBrainsMono Nerd Font, bold, as the TUI shows it), violet brackets and a green tick on the TUI's dark grey,
+in the exact terminal colours (xterm-256 141, 114, 235).
+
+Needs ImageMagick (`magick`) and JetBrainsMono Nerd Font. Only needed to regenerate the icon: the generated
+lockin.png / lockin.ico are committed, so building or installing LockIN doesn't need either.
+"""
+import shutil
 import struct
-import zlib
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
 
-VIOLET = (139, 124, 246)
-WHITE = (255, 255, 255)
+VIOLET = "#af87ff"  # xterm 141: the TUI accent (header, form titles)
+GREEN = "#87d787"   # xterm 114: the TUI's done tick
+TILE = "#262626"    # xterm 235: the TUI's bar background
+FONT = "JetBrainsMono Nerd Font:style=Bold"
+
+MASTER = 1024        # drawn large, then scaled down for each size
+GLYPH_WIDTH = 0.70   # "[✓]" spans this share of the tile's width
+CORNER = 0.22        # tile corner radius, as a share of its size
 
 
-def rounded_rect(x, y, x0, y0, x1, y1, r):
-    cx = min(max(x, x0 + r), x1 - r)
-    cy = min(max(y, y0 + r), y1 - r)
-    return (x - cx) ** 2 + (y - cy) ** 2 <= r * r
+def run(*args: str) -> None:
+    subprocess.run(["magick", *args], check=True)
 
 
-def seg_dist(px, py, ax, ay, bx, by):
-    dx, dy = bx - ax, by - ay
-    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)))
-    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+def font_file() -> str:
+    r = subprocess.run(["fc-match", "-f", "%{file}", FONT], capture_output=True, text=True, check=False)
+    path = r.stdout.strip()
+    if r.returncode != 0 or "JetBrains" not in path:
+        sys.exit("JetBrainsMono Nerd Font (bold) isn't installed; it's the font the TUI's [✓] is drawn in.")
+    return path
 
 
-def sample(u, v):
-    """u, v in 0..1. Returns RGBA."""
-    if not rounded_rect(u, v, 0.02, 0.02, 0.98, 0.98, 0.22):
-        return (0, 0, 0, 0)
-    # shackle: half ring above the body
-    cx, cy, r = 0.5, 0.40, 0.15
-    d = math.hypot(u - cx, v - cy)
-    shackle = (abs(d - r) < 0.045 and v <= cy) or (abs(u - (cx - r)) < 0.045 and cy <= v <= 0.5) \
-        or (abs(u - (cx + r)) < 0.045 and cy <= v <= 0.5)
-    body = rounded_rect(u, v, 0.25, 0.46, 0.75, 0.82, 0.06)
-    if body:
-        check = min(seg_dist(u, v, 0.37, 0.64, 0.46, 0.72), seg_dist(u, v, 0.46, 0.72, 0.63, 0.55))
-        return (*VIOLET, 255) if check < 0.035 else (*WHITE, 255)
-    if shackle:
-        return (*WHITE, 255)
-    return (*VIOLET, 255)
-
-
-def render(size, ss=3):
-    rows = []
-    for y in range(size):
-        row = bytearray()
-        for x in range(size):
-            acc = [0, 0, 0, 0]
-            for sy in range(ss):
-                for sx in range(ss):
-                    r, g, b, a = sample((x + (sx + .5) / ss) / size, (y + (sy + .5) / ss) / size)
-                    acc[0] += r * a; acc[1] += g * a; acc[2] += b * a; acc[3] += a
-            a = acc[3]
-            px = (0, 0, 0, 0) if a == 0 else (acc[0] // a, acc[1] // a, acc[2] // a, a // (ss * ss))
-            row += bytes(px)
-        rows.append(bytes(row))
-    return rows
-
-
-def png(size):
-    rows = render(size)
-    raw = b"".join(b"\x00" + r for r in rows)
-
-    def chunk(t, d):
-        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
-
-
-def ico(sizes=(16, 32, 48, 256)):
-    images = [png(s) for s in sizes]
+def ico(images: list[tuple[int, bytes]]) -> bytes:
+    """An .ico holding PNG images (Windows Vista+), much smaller than ImageMagick's uncompressed 256px entry."""
     out = struct.pack("<HHH", 0, 1, len(images))
     offset = 6 + 16 * len(images)
-    for s, data in zip(sizes, images):
-        out += struct.pack("<BBBBHHII", s % 256, s % 256, 0, 0, 1, 32, len(data), offset)
+    for size, data in images:
+        out += struct.pack("<BBBBHHII", size % 256, size % 256, 0, 0, 1, 32, len(data), offset)
         offset += len(data)
-    return out + b"".join(images)
+    return out + b"".join(data for _, data in images)
+
+
+def main() -> None:
+    if not shutil.which("magick"):
+        sys.exit("ImageMagick (`magick`) is needed to regenerate the icon.")
+    here = Path(__file__).resolve().parent
+    font = font_file()
+    with tempfile.TemporaryDirectory() as tmp:
+        t = Path(tmp)
+        # The tick is taken from the real "[✓]" so it sits exactly where the terminal puts it (ImageMagick drops
+        # leading spaces, so " ✓ " can't be used to place it): draw "[✓]" in green, cut the bracket shapes out,
+        # then lay violet brackets ("[ ]", same positions) on top.
+        canvas = ["-size", "2400x1200", "xc:none", "-font", font, "-pointsize", "600"]
+        run(*canvas, "-fill", GREEN, "-annotate", "+100+800", "[✓]", str(t / "all.png"))
+        run(*canvas, "-fill", VIOLET, "-annotate", "+100+800", "[ ]", str(t / "brackets.png"))
+        run(str(t / "all.png"), str(t / "brackets.png"), "-compose", "DstOut", "-composite", str(t / "tick.png"))
+        run(str(t / "tick.png"), str(t / "brackets.png"), "-compose", "Over", "-composite",
+            "-trim", "+repage", str(t / "raw.png"))
+        width = int(MASTER * GLYPH_WIDTH)
+        run(str(t / "raw.png"), "-resize", f"{width}x", str(t / "glyphs.png"))
+        r = int(MASTER * CORNER)
+        run("-size", f"{MASTER}x{MASTER}", "xc:none", "-fill", TILE,
+            "-draw", f"roundrectangle 0,0,{MASTER - 1},{MASTER - 1},{r},{r}",
+            str(t / "glyphs.png"), "-gravity", "center", "-composite", str(t / "master.png"))
+        run(str(t / "master.png"), "-resize", "128x128", "-depth", "8", str(here / "lockin.png"))
+        sizes = []
+        for size in (16, 32, 48, 256):
+            run(str(t / "master.png"), "-resize", f"{size}x{size}", "-depth", "8", str(t / f"{size}.png"))
+            sizes.append((size, (t / f"{size}.png").read_bytes()))
+        (here / "lockin.ico").write_bytes(ico(sizes))
+    print("wrote lockin.png and lockin.ico")
 
 
 if __name__ == "__main__":
-    here = Path(__file__).resolve().parent
-    (here / "lockin.ico").write_bytes(ico())
-    (here / "lockin.png").write_bytes(png(128))
-    print("wrote lockin.ico and lockin.png")
+    main()

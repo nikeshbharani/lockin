@@ -33,7 +33,7 @@ for p in (HERE, HERE.parent / "shared"):
         break
 
 from lockin_core import (DAY_NAMES, PRIORITIES, REPEAT_LABELS, REPEATS, Routine,  # noqa: E402
-                         Store, Task, fmt_stamp, parse_date, parse_time)
+                         Store, Task, fmt_stamp, parse_date, parse_time, reminder_text)
 
 PRI_SHORT = {1: "!!!", 2: "!! ", 3: "!  "}
 PRI_ARG = {"high": 1, "h": 1, "1": 1, "medium": 2, "med": 2, "m": 2, "2": 2, "low": 3, "l": 3, "3": 3}
@@ -708,16 +708,33 @@ def print_today(store: Store) -> None:
         print(f"{i:>3}. {box} {c(pc[t.priority], PRI_SHORT[t.priority])} {title}  {c('2', ' '.join(extra))}")
 
 
+POPUP_MS = 15_000  # how long a Medium/Low reminder stays on screen (notification shells may cap this)
+
+
+def app_icon() -> Path | None:
+    """LockIN's icon: next to the installed script, or in the repo's windows/ folder."""
+    for p in (HERE / "lockin.png", HERE.parent / "windows" / "lockin.png"):
+        if p.is_file():
+            return p
+    return None
+
+
 def notify(store: Store) -> int:
     store.refresh_day()
     due = store.due_reminders()
+    icon = app_icon()
     for t in due:
-        body = f"{PRIORITIES[t.priority]} priority · {t.time}" + (" · routine" if t.routine_id else "")
-        urgency = "critical" if t.priority == 1 else "normal"
+        title, body = reminder_text(t)
         if shutil.which("notify-send"):
-            subprocess.run(["notify-send", "-a", "LockIN", "-u", urgency, f"LockIN: {t.title}", body], check=False)
+            if t.priority == 1:  # High: urgent, stays until dismissed
+                cmd = ["notify-send", "-a", "LockIN", "-u", "critical"]
+            else:
+                cmd = ["notify-send", "-a", "LockIN", "-u", "normal", "-t", str(POPUP_MS)]
+            if icon:
+                cmd += ["-i", str(icon)]  # without it the notification shows a letter "L" placeholder
+            subprocess.run(cmd + [title, body], check=False)
         else:
-            print(f"\a⏰ {t.title} ({body})")
+            print(f"\a⏰ {title} ({body})")
     if due:
         store.mark_reminded(due)
     return len(due)

@@ -21,7 +21,7 @@ for p in (HERE, HERE.parent / "shared"):
         break
 
 from lockin_core import (DAY_NAMES, PRIORITIES, REPEAT_LABELS, Routine, Store,  # noqa: E402
-                         Task, parse_date, parse_time)
+                         Task, parse_date, parse_time, reminder_text)
 
 IS_WIN = sys.platform.startswith("win")
 
@@ -638,7 +638,7 @@ class Reminder(tk.Toplevel):
         n = sum(isinstance(w, Reminder) for w in app.root.winfo_children()) - 1
         self.geometry(f"+{sw - self.winfo_width() - 24}+{sh - (self.winfo_height() + 12) * (n + 1) - 60}")
         self.bell()
-        toast(f"LockIN: {t.title}", f"{t.time} · {PRIORITIES[t.priority]} priority")
+        toast(*reminder_text(t))
 
     def done(self):
         self.app.store.update_task(self.t.id, done=True)  # set, not toggle: it may be ticked elsewhere already

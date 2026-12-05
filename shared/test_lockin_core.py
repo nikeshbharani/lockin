@@ -4,7 +4,8 @@ import unittest
 from datetime import date, datetime
 from pathlib import Path
 
-from lockin_core import Routine, Store, fmt_stamp, ordinal, parse_date, parse_time, sort_tasks, Task
+from lockin_core import (Routine, Store, Task, fmt_stamp, ordinal, parse_date, parse_time,
+                         reminder_text, sort_tasks)
 
 THU = date(2026, 12, 3)   # Thursday
 SAT = date(2026, 12, 5)   # Saturday
@@ -154,6 +155,13 @@ class BoardTests(Base):
         self.assertEqual([d.id for d in due], [t.id])
         self.store.mark_reminded(due)
         self.assertEqual(self.store.due_reminders(datetime(2026, 12, 3, 9, 1)), [])
+
+    def test_reminder_text(self):
+        self.assertEqual(reminder_text(Task("dummy2", time="00:08")), ("dummy2", "00:08 · Medium priority"))
+        self.assertEqual(reminder_text(Task("One LeetCode problem", time="07:00", priority=1, routine_id="r1")),
+                         ("One LeetCode problem", "07:00 · High priority · Routine"))
+        self.assertEqual(reminder_text(Task("Water plants", time="18:00", priority=3)),
+                         ("Water plants", "18:00 · Low priority"))
 
     def test_reminder_only_at_its_time_not_caught_up_later(self):
         self.store.add_task("Morning", date="2026-12-03", time="09:00", remind=True)

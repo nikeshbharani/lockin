@@ -18,6 +18,7 @@ done
 mkdir -p "$app" "$bin"
 install -m 755 "$here/lockin.py" "$app/lockin.py"
 install -m 644 "$here/../shared/lockin_core.py" "$app/lockin_core.py"
+install -m 644 "$here/../windows/lockin.png" "$app/lockin.png"   # icon for reminder notifications
 ln -sf "$app/lockin.py" "$bin/lockin"
 short_bin="${bin/#$HOME/\~}"
 note() { sed 's/^/> /'; }  # sub-lines under "Installed:"

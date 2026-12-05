@@ -118,6 +118,14 @@ def fmt_stamp(iso: str | None, today: date | None = None) -> str:
     return f"{ordinal(dt.day)} {dt.strftime('%b')}{year} {dt.strftime('%H:%M')}"
 
 
+def reminder_text(task: "Task") -> tuple[str, str]:
+    """Title and body of a reminder notification: the task name, then '07:00 · High priority · Routine'."""
+    parts = [task.time] if task.time else []
+    parts.append(f"{PRIORITIES[task.priority]} priority")
+    if task.routine_id:
+        parts.append("Routine")
+    return task.title, " · ".join(parts)
+
 
 @dataclass
 class Task:
