@@ -214,7 +214,14 @@ class Form:
     def run(self, scr, validate) -> dict | None:
         while True:
             self.draw(scr)
-            ch = scr.get_wch()
+            try:
+                ch = scr.get_wch()
+            except curses.error:
+                # The board sets a 30 s input timeout (to notice midnight); in a form that just
+                # means "no key yet", so keep waiting instead of crashing.
+                continue
+            if ch == curses.KEY_RESIZE:
+                continue
             fields = self.shown()
             f = fields[self.idx]
             if ch == "\x1b":
