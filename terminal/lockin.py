@@ -537,25 +537,25 @@ class App:
             pri_attr = (sel_pair if selected else cp(PRI_COLOR[t.priority])) | curses.A_BOLD
         put(self.scr, y, 6, PRI_SHORT[t.priority], pri_attr)
         overdue = t.date < today.isoformat() and not t.done
-        right = ""
-        if overdue:
-            right = "overdue "
-        if t.routine_id:
-            right += "⟳ "
-        if t.remind and t.time and not t.done:
-            right += "◷ "
-        right += t.time or "     "
-        title_w = max(4, W - 11 - len(right) - 3)
+        # The right side is a row of fixed columns, counted from the right edge, so every row lines up
+        # whatever it has: [overdue] [⟳ routine] [◷ reminder] [HH:MM]
+        x_time = W - 2 - 5
+        x_remind, x_routine, x_overdue = x_time - 2, x_time - 4, x_time - 12
+        title_w = max(4, x_overdue - 1 - 10)
         title = t.title if len(t.title) <= title_w else t.title[: title_w - 1] + "…"
         if t.done:
             put(self.scr, y, 10, strike(title), sel_pair | curses.A_DIM if selected else cp(Colors.DIM))
         else:
             put(self.scr, y, 10, title, sel_pair)
-        if selected:
-            r_attr = sel_pair
-        else:
-            r_attr = cp(Colors.HIGH) if overdue else cp(Colors.DIM)
-        put(self.scr, y, W - len(right) - 2, right, r_attr)
+        quiet = sel_pair if selected else cp(Colors.DIM)
+        if t.time:
+            put(self.scr, y, x_time, t.time, quiet)
+        if t.remind and t.time and not t.done:
+            put(self.scr, y, x_remind, "◷", quiet)
+        if t.routine_id:
+            put(self.scr, y, x_routine, "⟳", quiet)
+        if overdue:
+            put(self.scr, y, x_overdue, "overdue", sel_pair if selected else cp(Colors.HIGH))
 
     def draw_routine(self, y, r: Routine, selected: bool, W) -> None:
         sel_pair = cp(Colors.SEL) if selected else 0
