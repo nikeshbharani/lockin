@@ -502,7 +502,7 @@ class App:
         title.config(font=f)
         title.pack(fill="x")
         meta = []
-        if t.date < today.isoformat():
+        if t.date < today.isoformat() and not t.done:
             meta.append("overdue")
         if t.routine_id:
             meta.append("routine")

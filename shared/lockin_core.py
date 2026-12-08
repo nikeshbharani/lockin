@@ -140,6 +140,7 @@ class Task:
     id: str = field(default_factory=_new_id)
     created: str = field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
     reminded: bool = False
+    done_on: str | None = None  # date the task was ticked; None while open (and for tasks saved before this field)
 
     @classmethod
     def from_dict(cls, d: dict) -> "Task":
@@ -317,7 +318,7 @@ class Store:
             if t.routine_id and t.date < ts and not t.done:
                 changed = True
                 continue
-            if t.done and t.date < cutoff:
+            if t.done and (t.done_on or t.date) < cutoff:  # 30 days after it was ticked
                 changed = True
                 continue
             keep.append(t)
@@ -328,7 +329,10 @@ class Store:
 
     def today_tasks(self, today: date | None = None, mode: str | None = None) -> list[Task]:
         ts = (today or date.today()).isoformat()
-        items = [t for t in self.tasks if t.date == ts or (t.date < ts and not t.done)]
+        # today's tasks, anything still open from earlier days, and anything ticked today (so a task that
+        # carried over and was finished today moves to Done instead of vanishing)
+        items = [t for t in self.tasks
+                 if t.date == ts or (t.date < ts and not t.done) or (t.done and t.done_on == ts)]
         return sort_tasks(items, mode or self.settings.get("sort", "priority"))
 
     def upcoming_tasks(self, today: date | None = None) -> list[Task]:
@@ -348,14 +352,18 @@ class Store:
         for t in self.tasks:
             if t.id == task_id:
                 t.done = not t.done
+                t.done_on = date.today().isoformat() if t.done else None
         self.save()
 
     def update_task(self, task_id: str, **kw) -> None:
         self.reload_if_changed()  # pick up edits from other LockIN processes first
         for t in self.tasks:
             if t.id == task_id:
+                was_done = t.done
                 for k, v in kw.items():
                     setattr(t, k, v)
+                if "done" in kw and t.done != was_done and "done_on" not in kw:
+                    t.done_on = date.today().isoformat() if t.done else None
                 if "time" in kw or "date" in kw:
                     t.reminded = False
         self.save()

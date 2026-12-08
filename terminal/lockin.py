@@ -702,7 +702,7 @@ def print_today(store: Store) -> None:
             extra.append(t.time)
         if t.routine_id:
             extra.append("⟳")
-        if t.date < today.isoformat():
+        if t.date < today.isoformat() and not t.done:
             extra.append(c("31", "overdue"))
         title = c("2", t.title) if t.done else t.title
         print(f"{i:>3}. {box} {c(pc[t.priority], PRI_SHORT[t.priority])} {title}  {c('2', ' '.join(extra))}")

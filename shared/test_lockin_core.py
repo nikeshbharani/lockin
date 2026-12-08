@@ -1,7 +1,7 @@
 """Run: python3 -m unittest shared/test_lockin_core.py"""
 import tempfile
 import unittest
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from lockin_core import (Routine, Store, Task, fmt_stamp, ordinal, parse_date, parse_time,
@@ -142,6 +142,42 @@ class BoardTests(Base):
                          ["high early", "high none", "med early", "low late", "done high"])
         self.assertEqual([t.title for t in sort_tasks(ts, "time")],
                          ["med early", "high early", "low late", "high none", "done high"])
+
+    def test_carried_over_task_ticked_today_shows_in_done(self):
+        mon, tue = date(2026, 12, 7), date(2026, 12, 8)
+        t = self.store.add_task("Slipped task", date="2026-12-07")
+        self.store.refresh_day(tue)
+        self.store.update_task(t.id, done=True, done_on="2026-12-08")  # ticked on Tuesday
+        board = self.store.today_tasks(tue)
+        self.assertEqual([(x.title, x.done) for x in board], [("Slipped task", True)])
+        self.assertEqual(self.store.today_tasks(date(2026, 12, 9)), [])  # gone the day after
+
+    def test_ticking_records_the_day_and_unticking_clears_it(self):
+        t = self.store.add_task("Something")
+        self.store.toggle(t.id)
+        self.assertEqual(self.store.tasks[0].done_on, date.today().isoformat())
+        self.store.toggle(t.id)
+        self.assertIsNone(self.store.tasks[0].done_on)
+        self.store.update_task(t.id, done=True)
+        self.assertEqual(self.store.tasks[0].done_on, date.today().isoformat())
+
+    def test_carried_over_task_ticked_today_with_real_clock(self):
+        yesterday = (date.today() - timedelta(days=1)).isoformat()
+        t = self.store.add_task("Slipped task", date=yesterday)
+        self.store.toggle(t.id)
+        self.assertEqual([x.title for x in self.store.today_tasks() if x.done], ["Slipped task"])
+
+    def test_old_done_tasks_without_done_on_behave_as_before(self):
+        self.store.tasks.append(Task.from_dict({"title": "Old", "date": "2026-12-07", "done": True}))
+        self.assertEqual(self.store.today_tasks(date(2026, 12, 8)), [])
+        self.assertEqual(len(self.store.today_tasks(date(2026, 12, 7))), 1)
+
+    def test_cleanup_counts_from_the_day_it_was_ticked(self):
+        self.store.tasks.append(Task("Ancient but just ticked", date="2026-10-01", done=True, done_on="2026-12-08"))
+        self.store.refresh_day(date(2026, 12, 8))
+        self.assertEqual(len(self.store.tasks), 1)
+        self.store.refresh_day(date(2027, 1, 8))  # 31 days after it was ticked
+        self.assertEqual(self.store.tasks, [])
 
     def test_one_off_carries_over_until_done(self):
         self.store.tasks.append(Task("Pay rent", date="2026-12-01"))
