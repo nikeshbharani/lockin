@@ -46,12 +46,15 @@ third, ticked and struck through.
 | `a` | add task | add routine |
 | `Space` | done / not done | pause / resume |
 | `Enter` or `e` | edit | edit |
-| `d` | delete | delete |
+| `d` | delete | delete (asks first) |
+| `u` / `r` | undo / redo | undo / redo |
 | `s` | switch sort: priority ↔ time | |
 | `p` | cycle priority | |
 | `Tab` | switch tab | switch tab |
 | `↑↓` / `jk` | move | move |
 | `q` | quit | quit |
+
+Undo goes back over your last 5 changes (adds, edits, deletes, ticks, pauses), until you quit or the day ends.
 
 In a form: `↑↓`/`Tab` move between fields, `←→` change a choice, `Space` toggles, `Enter` saves, `Esc` cancels.
 Times can be typed as `7`, `7:30`, `0730`, `19:00` or `7pm`. Dates as `today`, `tomorrow`, `fri`,

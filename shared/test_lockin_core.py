@@ -4,7 +4,7 @@ import unittest
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from lockin_core import (Routine, Store, Task, fmt_stamp, ordinal, parse_date, parse_time,
+from lockin_core import (History, Routine, Store, Task, fmt_stamp, ordinal, parse_date, parse_time,
                          reminder_text, sort_tasks)
 
 THU = date(2026, 12, 3)   # Thursday
@@ -226,6 +226,93 @@ class BoardTests(Base):
         self.assertTrue(mine.done)
         self.assertTrue(mine.reminded)
         self.assertIn("Added from the CLI", [x.title for x in final.tasks])
+
+
+class HistoryTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.h = History(self.store)
+
+    def titles(self):
+        return sorted(t.title for t in Store(self.store.path).tasks)
+
+    def add(self, title, **kw):
+        self.h.do("add", lambda: self.store.add_task(title, **kw))
+        return self.store.tasks[-1]
+
+    def test_undo_goes_newest_first_whatever_the_action(self):
+        a = self.add("A", time="09:00")
+        self.h.do("delete", lambda: self.store.delete_task(a.id))
+        self.add("B")
+        self.h.undo()
+        self.assertEqual(self.titles(), [])
+        self.h.undo()
+        self.assertEqual(self.titles(), ["A"])
+        self.assertEqual(self.store.tasks[0], a)
+        self.h.redo()
+        self.h.redo()
+        self.assertEqual(self.titles(), ["B"])
+        self.assertIsNone(self.h.redo())
+
+    def test_edit_and_tick(self):
+        a = self.add("A")
+        self.h.do("edit", lambda: self.store.update_task(a.id, title="A2", priority=1))
+        self.h.do("tick", lambda: self.store.toggle(a.id))
+        self.h.undo()
+        t = self.store.tasks[0]
+        self.assertEqual((t.title, t.done, t.done_on), ("A2", False, None))
+        self.h.undo()
+        self.assertEqual((t.title, t.priority), ("A", 2))
+        self.h.redo()
+        self.h.redo()
+        t = Store(self.store.path).tasks[0]
+        self.assertEqual((t.title, t.priority, t.done), ("A2", 1, True))
+
+    def test_keeps_five(self):
+        for c in "ABCDEFG":
+            self.add(c)
+        for _ in range(5):
+            self.assertIsNotNone(self.h.undo())
+        self.assertIsNone(self.h.undo())
+        self.assertEqual(self.titles(), ["A", "B"])
+
+    def test_new_action_clears_redo_but_saving_nothing_does_not(self):
+        a = self.add("A")
+        self.add("B")
+        self.h.undo()
+        self.h.do("edit", lambda: self.store.update_task(a.id, title="A", time=None))
+        self.assertEqual((len(self.h.undos), len(self.h.redos)), (1, 1))
+        self.add("C")
+        self.assertIsNone(self.h.redo())
+
+    def test_routines_bring_their_task_along(self):
+        self.h.do("add", lambda: self.store.add_routine("LeetCode", repeat="daily"))
+        rid = self.store.routines[0].id
+        self.h.undo()
+        self.assertEqual((self.store.routines, self.store.tasks), ([], []))
+        self.h.redo()
+        for action in (lambda: self.store.delete_routine(rid),
+                       lambda: self.store.update_routine(rid, active=False)):
+            self.h.do("x", action)
+            self.assertEqual(self.store.tasks, [])
+            self.h.undo()
+            self.store.refresh_day()  # must not add a second copy
+            self.assertEqual((len(self.store.routines), self.titles()), (1, ["LeetCode"]))
+            self.assertTrue(self.store.routines[0].active)
+
+    def test_other_processes_changes_survive(self):
+        a = self.add("A")
+        self.h.do("edit", lambda: self.store.update_task(a.id, title="A2"))
+        other = Store(self.store.path)
+        other.add_task("From the CLI")
+        other.mark_reminded(other.tasks[:1])
+        self.h.undo()
+        self.assertEqual(self.titles(), ["A", "From the CLI"])
+        self.assertTrue(self.store.tasks[0].reminded)
+        self.h.redo()
+        Store(self.store.path).delete_task(a.id)
+        self.assertFalse(self.h.undo()[1])  # it's gone: nothing to put back
+        self.assertEqual(self.titles(), ["From the CLI"])
 
 
 if __name__ == "__main__":

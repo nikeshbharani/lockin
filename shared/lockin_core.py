@@ -440,3 +440,92 @@ class Store:
             if t.id in ids:
                 t.reminded = True
         self.save()
+
+
+@dataclass
+class Change:
+    """One thing the user did: every task/routine it touched, as it was before and after.
+    `before` None = it was created, `after` None = it was deleted."""
+    label: str                                       # e.g. "delete “DSA problem”"
+    items: list[tuple[str, str, dict | None, dict | None]]  # (list name, id, before, after)
+
+
+class History:
+    """Undo/redo for the last few changes made through do(). Kept in memory only.
+
+    Only the items (and for edits, only the fields) a change touched are put back, so changes made
+    meanwhile by another LockIN process survive an undo."""
+
+    LIMIT = 5
+    KINDS = {"tasks": Task, "routines": Routine}
+
+    def __init__(self, store: Store):
+        self.store = store
+        self.undos: list[Change] = []
+        self.redos: list[Change] = []
+
+    def clear(self) -> None:
+        self.undos.clear()
+        self.redos.clear()
+
+    def _snapshot(self) -> dict:
+        return {(kind, x.id): asdict(x) for kind in self.KINDS for x in getattr(self.store, kind)}
+
+    def do(self, label: str, action) -> None:
+        """Run action() (which edits the store) and remember what it changed."""
+        self.store.refresh_day()  # so new-day and other processes' changes aren't counted as the user's
+        before = self._snapshot()
+        action()
+        after = self._snapshot()
+        items = []
+        for kind, id_ in {**before, **after}:
+            a, b = before.get((kind, id_)), after.get((kind, id_))
+            # `reminded` is bookkeeping: saving a form without changing anything may still reset it
+            if a and b and all(a[k] == b[k] for k in a if k != "reminded"):
+                continue
+            items.append((kind, id_, a, b))
+        if items:
+            self.undos = (self.undos + [Change(label, items)])[-self.LIMIT:]
+            self.redos.clear()
+
+    def undo(self) -> tuple[Change, bool] | None:
+        """Reverse the last change. Returns it and whether anything could be put back, or None."""
+        if not self.undos:
+            return None
+        change = self.undos.pop()
+        ok = self._apply([(kind, id_, b, a) for kind, id_, a, b in change.items])
+        if ok:
+            self.redos.append(change)
+        return change, ok
+
+    def redo(self) -> tuple[Change, bool] | None:
+        if not self.redos:
+            return None
+        change = self.redos.pop()
+        ok = self._apply(change.items)
+        if ok:
+            self.undos.append(change)
+        return change, ok
+
+    def _apply(self, items) -> bool:
+        """Move each item from its first state to its second. False if none were there to change."""
+        self.store.reload_if_changed()
+        applied = False
+        for kind, id_, old, new in items:
+            things = getattr(self.store, kind)
+            found = next((x for x in things if x.id == id_), None)
+            if old is None and found is None:    # bring it back
+                things.append(self.KINDS[kind].from_dict(new))
+            elif new is None and found:          # take it away
+                things.remove(found)
+            elif old and new and found:          # put the changed fields back
+                fresh = self.KINDS[kind].from_dict(new)
+                for k in new:
+                    if old[k] != new[k]:
+                        setattr(found, k, getattr(fresh, k))
+            else:                                # another process deleted or restored it meanwhile
+                continue
+            applied = True
+        if applied:
+            self.store.save()
+        return applied

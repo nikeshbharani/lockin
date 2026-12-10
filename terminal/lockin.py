@@ -32,7 +32,7 @@ for p in (HERE, HERE.parent / "shared"):
         sys.path.insert(0, str(p))
         break
 
-from lockin_core import (DAY_NAMES, PRIORITIES, REPEAT_LABELS, REPEATS, Routine,  # noqa: E402
+from lockin_core import (DAY_NAMES, PRIORITIES, REPEAT_LABELS, REPEATS, History, Routine,  # noqa: E402
                          Store, Task, fmt_stamp, parse_date, parse_time, reminder_text)
 
 PRI_SHORT = {1: "!!!", 2: "!! ", 3: "!  "}
@@ -411,6 +411,7 @@ class App:
         self.sel = [0, 0]
         self.msg = ""
         self.confirm: tuple[str, callable] | None = None
+        self.history = History(store)
         self.day = date.today()
         self._reminders: bool | None = None
         self._reminders_checked = 0.0
@@ -474,8 +475,8 @@ class App:
         elif self.msg:
             put(s, H - 1, 1, self.msg, cp(Colors.OK))
         else:
-            keys = ("a add  ␣ done  e edit  d delete  s sort  Tab routines  q quit" if self.tab == 0
-                    else "a add  e edit  ␣ on/off  d delete  Tab today  q quit")
+            keys = ("a add  ␣ done  e edit  d delete  u undo  r redo  s sort  Tab routines  q quit" if self.tab == 0
+                    else "a add  e edit  ␣ on/off  d delete  u undo  r redo  Tab today  q quit")
             put(s, H - 1, 1, keys, cp(Colors.DIM))
         s.noutrefresh()
         curses.doupdate()
@@ -573,12 +574,13 @@ class App:
         if self.tab == 0:
             res = task_form(None).run(self.scr, validate_task)
             if res:
-                self.store.add_task(**res)
+                self.do(f"add “{res['title']}”", lambda: self.store.add_task(**res))
                 self.msg = f"Added “{res['title']}”" + ("" if res["date"] == date.today().isoformat() else f" for {res['date']}")
         else:
             res = routine_form(None).run(self.scr, validate_routine)
             if res:
-                r = self.store.add_routine(**res)
+                self.do(f"add routine “{res['title']}”", lambda: self.store.add_routine(**res))
+                r = self.store.routines[-1]
                 self.msg = f"Routine saved: {r.title} · {r.describe()}"
 
     def edit(self, item) -> None:
@@ -587,13 +589,42 @@ class App:
                 self.msg = "This came from a routine: edits apply to today only. Change the routine in Routines."
             res = task_form(item).run(self.scr, validate_task)
             if res:
-                self.store.update_task(item.id, **res)
+                self.do(f"edit “{res['title']}”", lambda: self.store.update_task(item.id, **res))
                 self.msg = "Task updated"
         else:
             res = routine_form(item).run(self.scr, validate_routine)
             if res:
-                self.store.update_routine(item.id, **res)
+                self.do(f"edit routine “{res['title']}”", lambda: self.store.update_routine(item.id, **res))
                 self.msg = "Routine updated"
+
+    def check_day(self) -> None:
+        """At midnight: move the board to the new day. Yesterday's changes can't be undone any more."""
+        if date.today() != self.day:
+            self.day = date.today()
+            self.history.clear()
+            self.store.refresh_day()
+
+    def do(self, label: str, action) -> None:
+        self.check_day()  # a form or prompt may have been open past midnight
+        self.history.do(label, action)
+
+    def undo_redo(self, redo: bool) -> None:
+        self.check_day()
+        res = self.history.redo() if redo else self.history.undo()
+        if res is None:
+            self.msg = "Nothing to redo" if redo else "Nothing to undo"
+            return
+        change, ok = res
+        if not ok:
+            self.msg = f"Can't {'redo' if redo else 'undo'} {change.label}: it was changed elsewhere"
+            return
+        self.msg = f"{'Redid' if redo else 'Undid'} {change.label}"
+        # show what changed: go to its tab and select it if it's there
+        self.tab = 1 if any(kind == "routines" for kind, *_ in change.items) else 0
+        ids = {id_ for _, id_, *_ in change.items}
+        for i, it in enumerate(self.items()):
+            if it.id in ids:
+                self.sel[self.tab] = i
 
     def handle(self, ch) -> bool:
         items = self.items()
@@ -606,8 +637,8 @@ class App:
         self.msg = ""
         if ch in ("q", "Q"):
             return False
-        if ch in ("\t", curses.KEY_BTAB, "1", "2", "r", "t"):
-            self.tab = {"1": 0, "t": 0, "2": 1, "r": 1}.get(ch, 1 - self.tab)
+        if ch in ("\t", curses.KEY_BTAB, "1", "2", "t"):
+            self.tab = {"1": 0, "t": 0, "2": 1}.get(ch, 1 - self.tab)
         elif ch in (curses.KEY_DOWN, "j"):
             self.sel[self.tab] = min(len(items) - 1, self.sel[self.tab] + 1)
         elif ch in (curses.KEY_UP, "k"):
@@ -621,6 +652,8 @@ class App:
         elif ch in ("s",) and self.tab == 0:
             self.store.set_sort("time" if self.sort == "priority" else "priority")
             self.msg = f"Sorted by {self.sort}"
+        elif ch in ("u", "r"):
+            self.undo_redo(redo=ch == "r")
         elif cur is None:
             pass
         elif ch in (" ", "x", "\n", "\r", curses.KEY_ENTER):
@@ -629,7 +662,8 @@ class App:
                     self.edit(cur)
                 else:
                     just_ticked = not cur.done  # toggle() changes cur in place, so read it first
-                    self.store.toggle(cur.id)
+                    self.do(f"{'tick' if just_ticked else 'untick'} “{cur.title}”",
+                            lambda: self.store.toggle(cur.id))
                     left = sum(1 for t in self.store.today_tasks() if not t.done)
                     if just_ticked:
                         if left:  # stay in the open list rather than jumping into Done
@@ -638,28 +672,34 @@ class App:
             elif ch in ("\n", "\r", curses.KEY_ENTER):
                 self.edit(cur)
             else:
-                self.store.update_routine(cur.id, active=not cur.active)
-                self.msg = f"{cur.title}: {'resumed' if not cur.active else 'paused'}"
+                resume = not cur.active  # update_routine() changes cur in place, so read it first
+                self.do(f"{'resume' if resume else 'pause'} “{cur.title}”",
+                        lambda: self.store.update_routine(cur.id, active=resume))
+                self.msg = f"{cur.title}: {'resumed' if resume else 'paused'}"
         elif ch == "e":
             self.edit(cur)
         elif ch in ("d", curses.KEY_DC):
             if self.tab == 0:
-                self.confirm = (f"Delete “{cur.title}”?", lambda: self.store.delete_task(cur.id))
+                self.do(f"delete “{cur.title}”", lambda: self.store.delete_task(cur.id))
+                self.msg = f"Deleted “{cur.title}”  (u to undo)"
             else:
                 self.confirm = (f"Delete routine “{cur.title}” (and its unfinished task today)?",
-                                lambda: self.store.delete_routine(cur.id))
+                                lambda: self.delete_routine(cur))
         elif ch in ("p",) and self.tab == 0:  # cycle priority quickly
-            self.store.update_task(cur.id, priority=cur.priority % 3 + 1)
+            self.do(f"priority of “{cur.title}”",
+                    lambda: self.store.update_task(cur.id, priority=cur.priority % 3 + 1))
         return True
+
+    def delete_routine(self, r: Routine) -> None:
+        self.do(f"delete routine “{r.title}”", lambda: self.store.delete_routine(r.id))
+        self.msg = f"Deleted routine “{r.title}”  (u to undo)"
 
     def run(self) -> None:
         curses.curs_set(0)
         self.scr.timeout(30_000)  # wake up to catch midnight / external edits
         self.store.refresh_day()
         while True:
-            if date.today() != self.day:
-                self.day = date.today()
-                self.store.refresh_day()
+            self.check_day()
             self.store.reload_if_changed()
             self.draw()
             try:
