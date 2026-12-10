@@ -404,6 +404,8 @@ def validate_routine(v: dict) -> dict:
 
 class App:
     TABS = ["Today", "Routines"]
+    MSG_SECONDS = 5  # how long a message covers the key hints in the footer
+    IDLE_MS = 30_000  # wake up this often to catch midnight / external edits
 
     def __init__(self, scr, store: Store):
         self.scr, self.store = scr, store
@@ -427,6 +429,16 @@ class App:
         today = date.today().isoformat()
         return (any(t.remind and t.time and not t.done and t.date >= today for t in self.store.tasks)
                 or any(r.active and r.remind and r.time for r in self.store.routines))
+
+    @property
+    def msg(self) -> str:
+        """The footer message, until it has been up for MSG_SECONDS."""
+        return self._msg if time.monotonic() < self._msg_until else ""
+
+    @msg.setter
+    def msg(self, text: str) -> None:
+        self._msg = text
+        self._msg_until = time.monotonic() + self.MSG_SECONDS
 
     @property
     def sort(self) -> str:
@@ -696,16 +708,20 @@ class App:
 
     def run(self) -> None:
         curses.curs_set(0)
-        self.scr.timeout(30_000)  # wake up to catch midnight / external edits
         self.store.refresh_day()
         while True:
             self.check_day()
             self.store.reload_if_changed()
             self.draw()
+            # a message on screen: wake up when it's time to take it down
+            left = int((self._msg_until - time.monotonic()) * 1000) + 1 if self.msg else self.IDLE_MS
+            self.scr.timeout(max(1, left))
             try:
                 ch = self.scr.get_wch()
             except curses.error:
                 continue
+            finally:
+                self.scr.timeout(self.IDLE_MS)  # forms read keys from the same screen
             if ch == curses.KEY_RESIZE:
                 continue
             if not self.handle(ch):
