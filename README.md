@@ -16,6 +16,10 @@ A simple daily checklist with routines. Open it and you see **today's tasks, in 
 Both apps share the same core (`shared/lockin_core.py`) and the same JSON data format, so a data file
 can be copied between machines. An Android version is planned.
 
+Everything that happens (tasks added, edited, ticked, missed, deleted; routines paused; and more) is also
+recorded in a history log, `lockin_history.db`, next to the data file. It feeds History and future insights.
+Its tables and every field are described in [docs/history-db.md](docs/history-db.md).
+
 ## How the board works
 
 - Every morning (and whenever you open the app), each active routine that matches today adds **one** task
@@ -72,6 +76,7 @@ lockin routine "Long run" --weekends -t 8am
 lockin routine "Gym" --days mon,wed,fri -t 6:30
 lockin routine "Dentist" --on 2026-12-18 -t 14:00
 lockin routines
+lockin export > history.json                          # the history log as JSON (--csv FOLDER for CSV files)
 ```
 
 **Reminders** are on as soon as you install. `install.sh` sets up a systemd user timer that runs
@@ -94,7 +99,8 @@ laptop was asleep or off is skipped, not sent late.
 }
 ```
 
-Data: `~/.local/share/lockin/data.json` (set `LOCKIN_HOME` to use another folder).
+Data: `~/.local/share/lockin/data.json` and the history log `lockin_history.db` beside it
+(set `LOCKIN_HOME` to use another folder).
 
 ## Windows desktop
 
@@ -114,14 +120,17 @@ Data: `~/.local/share/lockin/data.json` (set `LOCKIN_HOME` to use another folder
 - Reminders show a Windows notification plus a popup in the corner with **Mark done**.
 - Shortcuts: `Ctrl+N` new, `Ctrl+1`/`Ctrl+2` switch tabs, `Ctrl+S` switch sort.
 
-Data: `%APPDATA%\LockIN\data.json`.
+Data: `%APPDATA%\LockIN\data.json` and the history log `lockin_history.db` beside it.
 
 ---
 
 ## Tests
 
 ```bash
-cd shared && python3 -m unittest -v test_lockin_core
+cd shared && python3 -m unittest -v
 ```
 
-Covers parsing, every repeat rule, once-per-day spawning, delete-stays-deleted, carry-over, sorting and reminders.
+`test_lockin_core` covers parsing, every repeat rule, once-per-day spawning, delete-stays-deleted, carry-over,
+sorting, reminders and undo. `test_lockin_history` covers the history log: events for every kind of change,
+closing a day (done, missed, carried, paused), estimated days, the first-run import, several processes at
+once, the yearly backup and export.

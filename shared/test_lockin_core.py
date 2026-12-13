@@ -1,4 +1,5 @@
 """Run: python3 -m unittest shared/test_lockin_core.py"""
+import json
 import tempfile
 import unittest
 from datetime import date, datetime, timedelta
@@ -226,6 +227,58 @@ class BoardTests(Base):
         self.assertTrue(mine.done)
         self.assertTrue(mine.reminded)
         self.assertIn("Added from the CLI", [x.title for x in final.tasks])
+
+
+class DaylightSaving(Base):
+    def setUp(self):
+        super().setUp()
+        import os, time
+        self._tz = os.environ.get("TZ")
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+
+    def tearDown(self):
+        import os, time
+        if self._tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = self._tz
+        time.tzset()
+        super().tearDown()
+
+    def test_reminder_in_the_hour_that_is_skipped(self):
+        self.store.add_task("Skipped hour", date="2027-03-14", time="02:30", remind=True)
+        seen = [len(self.store.due_reminders(datetime(2027, 3, 14, h, m))) for h, m in ((1, 59), (3, 0), (3, 30), (3, 31))]
+        self.assertEqual(seen, [0, 0, 1, 1])   # comes at 03:30, the moment 02:30 would have been
+
+    def test_repeated_hour_reminds_once(self):
+        t = self.store.add_task("Repeated hour", date="2026-11-01", time="01:45", remind=True)
+        first = datetime(2026, 11, 1, 1, 45)
+        self.assertEqual(len(self.store.due_reminders(first)), 1)
+        self.store.mark_reminded([t])
+        self.assertEqual(self.store.due_reminders(datetime(2026, 11, 1, 1, 46, fold=1)), [])
+
+
+class HandEditedData(Base):
+    def test_nonsense_values_load_as_defaults(self):
+        self.store.path.write_text(json.dumps({"tasks": [
+            {"title": "Bad date", "date": "someday", "id": "a"},
+            {"title": "Null date", "date": None, "id": "b", "priority": "high", "time": "99:99", "remind": True},
+            {"title": "Done", "date": "2026-12-03", "done": True, "done_on": "yesterday-ish", "id": "c",
+             "created": "????"}],
+            "routines": [{"title": "R", "repeat": "fortnightly", "days": [9, -1, 2], "id": "r", "created": "x"},
+                         {"title": "Once without a date", "repeat": "once", "id": "o"}]}))
+        s = Store(self.store.path)
+        a, b, c = s.tasks
+        self.assertEqual((a.date, b.date), (date.today().isoformat(),) * 2)
+        self.assertEqual((b.priority, b.time, b.remind), (1, None, False))
+        self.assertEqual((c.done, c.done_on), (True, None))
+        datetime.fromisoformat(c.created)
+        r, o = s.routines
+        self.assertEqual((r.repeat, r.days, r.created, o.repeat), ("daily", [2], None, "daily"))
+        s.refresh_day(THU)          # and nothing downstream falls over
+        s.today_tasks(THU)
+        s.due_reminders()
 
 
 class HistoryTests(Base):

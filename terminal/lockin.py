@@ -736,7 +736,12 @@ def run_tui(store: Store) -> None:
         scr.keypad(True)
         App(scr, store).run()
 
-    curses.wrapper(main)
+    store.source = "tui"
+    store.record("app", "tui", "opened")
+    try:
+        curses.wrapper(main)
+    finally:
+        store.record("app", "tui", "closed")
 
 
 # ════════════════════════════ command line ════════════════════════════
@@ -846,7 +851,8 @@ def reminders_running() -> bool | None:
     return r.returncode == 0
 
 
-def remove_timer() -> None:
+def remove_timer() -> bool:
+    """Returns True if reminders were on (and are now off)."""
     if shutil.which("systemctl"):
         subprocess.run(["systemctl", "--user", "disable", "--now", "lockin-notify.timer"],
                        capture_output=True, check=False)
@@ -859,6 +865,7 @@ def remove_timer() -> None:
         subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True, check=False)
     print("Reminders off.\nTo turn them back on: lockin install-timer" if removed
           else "Reminders were already off.\nTo turn them on: lockin install-timer")
+    return removed
 
 
 def waybar(store: Store) -> None:
@@ -901,9 +908,13 @@ def main(argv=None) -> None:
     sub.add_parser("install-timer", help="turn reminders on (systemd user timer, done by install.sh)")
     sub.add_parser("remove-timer", help="turn reminders off")
     sub.add_parser("waybar", help="JSON status for a waybar custom module")
+    x = sub.add_parser("export", help="write out the history log (lockin_history.db) as JSON or CSV")
+    x.add_argument("--year", type=int, help="only this year's events and board days")
+    x.add_argument("--csv", metavar="FOLDER", type=Path, help="one CSV file per table in FOLDER (default: JSON to stdout)")
     args = ap.parse_args(argv)
 
-    store = Store()
+    store = Store(source="timer" if args.cmd == "notify" else "cli")
+    was_on = args.cmd == "install-timer" and reminders_running()  # re-running install.sh isn't "turned on"
     try:
         if args.cmd is None:
             if not sys.stdout.isatty():
@@ -950,9 +961,20 @@ def main(argv=None) -> None:
         elif args.cmd == "notify":
             notify(store)
         elif args.cmd == "install-timer":
-            sys.exit(0 if install_timer() else 1)
+            on = install_timer()
+            if on and not was_on:
+                store.record("settings", "reminders", "reminders_on")
+            sys.exit(0 if on else 1)
         elif args.cmd == "remove-timer":
-            remove_timer()
+            if remove_timer():
+                store.record("settings", "reminders", "reminders_off")
+        elif args.cmd == "export":
+            if args.csv:
+                for p in store.log.export_csv(args.csv, args.year):
+                    print(p)
+            else:
+                json.dump(store.log.export(args.year), sys.stdout, indent=2, ensure_ascii=False)
+                print()
         elif args.cmd == "waybar":
             waybar(store)
     except ValueError as e:

@@ -313,7 +313,7 @@ class Editor(tk.Toplevel):
 
 class App:
     def __init__(self, start_widget=False):
-        self.store = Store()
+        self.store = Store(source="desktop")
         self.store.refresh_day()
         self.day = date.today()
         self.root = tk.Tk()
@@ -613,7 +613,11 @@ class App:
         Settings(self)
 
     def run(self):
-        self.root.mainloop()
+        self.store.record("app", "desktop", "opened")
+        try:
+            self.root.mainloop()
+        finally:
+            self.store.record("app", "desktop", "closed")
 
 
 class Reminder(tk.Toplevel):
