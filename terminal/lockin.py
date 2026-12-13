@@ -521,7 +521,7 @@ class App:
         "today": ["a add", "␣ done", "e edit", "d delete", "u/r undo/redo", "s sort", "h history",
                   "Tab routines", "q quit"],
         "routines": ["a add", "e edit", "␣ on/off", "d delete", "u/r undo/redo", "Tab today", "q quit"],
-        "history": ["↑↓ scroll", "␣ back to Today", "u/r undo/redo", "h/Esc close", "q quit"],
+        "history": ["↑↓ scroll", "␣ reopen task", "u/r undo/redo", "h/Esc back", "q quit"],
     }
     DROP = ["e edit", "s sort", "Tab routines", "Tab today", "u/r undo/redo", "h history", "d delete"]
 
@@ -629,19 +629,19 @@ class App:
             e = tasks[max(0, min(self.hist_sel, len(tasks) - 1))]
             t = next((t for t in self.store.tasks if t.id == e.task_id), None)
             if e.outcome != "done":
-                self.msg = "Only finished tasks can be moved back to Today"
+                self.msg = "Only finished tasks can be reopened"
             elif t is None:
                 self.msg = "That task is no longer on the board (finished tasks are cleared after 30 days)"
             elif not t.done:
-                self.msg = f"“{t.title}” is already back on Today"
+                self.msg = f"“{t.title}” is already open on Today"
             elif t.routine_id and t.date < date.today().isoformat():
                 self.msg = "That routine's task for today is already on the board"
             else:
-                self.confirm = (f"Move “{t.title}” back to Today?", lambda: self.move_back(t))
+                self.confirm = (f"Reopen “{t.title}”? It goes back on Today, unticked.", lambda: self.move_back(t))
 
     def move_back(self, t: Task) -> None:
-        self.do(f"untick “{t.title}”", lambda: self.store.toggle(t.id))
-        self.msg = f"“{t.title}” is back on Today  (u to undo)"
+        self.do(f"reopen “{t.title}”", lambda: self.store.toggle(t.id))
+        self.msg = f"Reopened “{t.title}”: it's back on Today  (u to undo)"
 
     def draw_list(self, items, sel, top, bottom, W, draw_row, empty="", offset=0) -> None:
         """Rows top..bottom-1, scrolled so the selection (global index sel; this list starts at

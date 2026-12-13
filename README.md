@@ -63,8 +63,8 @@ third, ticked and struck through.
 finished each day (`[✓]`), what you missed (`[✗]`, a routine's task left undone) and what moved on unfinished
 (`[→]`), with "4 of 6 done" per day, your completion rate and your streak. Days LockIN wasn't running (laptop
 off) are filled in from your routines and marked *estimated*. It reads the history log, so it only knows
-misses from the day the log started; before that it shows how many were done. `Space` on a finished task asks,
-then moves it back to Today, unticked. `h` or `Esc` closes it. `lockin history` prints the same in the shell.
+misses from the day the log started; before that it shows how many were done. `Space` on a finished task reopens it
+(it asks first): it goes back on Today, unticked. `h` or `Esc` goes back to Today. `lockin history` prints the same in the shell.
 
 Undo goes back over your last 5 changes (adds, edits, deletes, ticks, pauses), until you quit or the day ends.
 
