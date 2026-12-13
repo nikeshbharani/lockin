@@ -280,7 +280,6 @@ class HandEditedData(Base):
         s.today_tasks(THU)
         s.due_reminders()
 
-
 class HistoryTests(Base):
     def setUp(self):
         super().setUp()

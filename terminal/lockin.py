@@ -32,8 +32,8 @@ for p in (HERE, HERE.parent / "shared"):
         sys.path.insert(0, str(p))
         break
 
-from lockin_core import (DAY_NAMES, PRIORITIES, REPEAT_LABELS, REPEATS, History, Routine,  # noqa: E402
-                         Store, Task, fmt_stamp, parse_date, parse_time, reminder_text)
+from lockin_core import (DAY_NAMES, PRIORITIES, REPEAT_LABELS, REPEATS, DayEntry, DayRecord, History,  # noqa: E402
+                         Routine, Store, Task, fmt_stamp, parse_date, parse_time, reminder_text)
 
 PRI_SHORT = {1: "!!!", 2: "!! ", 3: "!  "}
 PRI_ARG = {"high": 1, "h": 1, "1": 1, "medium": 2, "med": 2, "m": 2, "2": 2, "low": 3, "l": 3, "3": 3}
@@ -90,20 +90,34 @@ def cp(n: int) -> int:
 PRI_COLOR = {1: Colors.HIGH, 2: Colors.MED, 3: Colors.LOW}
 
 
+def cwidth(ch: str) -> int:
+    """Screen columns a character takes: 0 for combining marks (like the strikethrough stroke), 2 for wide
+    characters (Chinese, Japanese, Korean, most emoji), else 1."""
+    if unicodedata.combining(ch):
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+
+
 def clip(text: str, n: int) -> str:
-    """First n visible characters; combining marks (like the strikethrough stroke) take no space."""
+    """As much of text as fits in n screen columns."""
     out, seen = [], 0
     for ch in text:
-        if not unicodedata.combining(ch):
-            if seen == n:
-                break
-            seen += 1
+        w = cwidth(ch)
+        if seen + w > n:
+            break
+        seen += w
         out.append(ch)
     return "".join(out)
 
 
 def vlen(text: str) -> int:
-    return sum(1 for ch in text if not unicodedata.combining(ch))
+    """Screen columns text takes."""
+    return sum(cwidth(ch) for ch in text)
+
+
+def fit(text: str, n: int) -> str:
+    """text cut to n screen columns, ending in … when it had to be cut."""
+    return text if vlen(text) <= n else clip(text, max(0, n - 1)) + "…"
 
 
 def strike(text: str) -> str:
@@ -414,6 +428,9 @@ class App:
         self.msg = ""
         self.confirm: tuple[str, callable] | None = None
         self.history = History(store)
+        self.done_view = False       # the History list, shown in place of Today's tasks (h)
+        self.hist_sel = 0            # selected task in it
+        self.hist_scroll = 0         # its first visible line
         self.day = date.today()
         self._reminders: bool | None = None
         self._reminders_checked = 0.0
@@ -457,24 +474,32 @@ class App:
         today = date.today()
         put(s, 0, 0, " " * W, cp(Colors.BAR))
         put(s, 0, 1, "LockIN", cp(Colors.ACCENT_BAR) | curses.A_BOLD)
-        put(s, 0, 8, today.strftime("· %A %d %B"), cp(Colors.BAR))
         tasks_today = self.store.today_tasks()
         done = sum(t.done for t in tasks_today)
         prog = f"{done}/{len(tasks_today)} done "
+        for fmt in ("· %A %d %B", "· %a %d %b", ""):  # shorter date when the terminal is narrow
+            if 8 + len(today.strftime(fmt)) + 1 + len(prog) + 1 <= W:
+                break
+        put(s, 0, 8, today.strftime(fmt), cp(Colors.BAR))
         put(s, 0, max(0, W - len(prog) - 1), prog, cp(Colors.OK_BAR) if tasks_today and done == len(tasks_today) else cp(Colors.BAR))
         x = 1
         for i, name in enumerate(self.TABS):
             label = f" {name} "
             put(s, 2, x, label, (curses.A_REVERSE | curses.A_BOLD | cp(Colors.ACCENT)) if i == self.tab else cp(Colors.DIM))
             x += len(label) + 1
-        if self.tab == 0:
+        if self.tab == 0 and self.done_view:
+            info = "History · last 30 days  (h)"
+            put(s, 2, max(x + 2, W - len(info) - 2), info, cp(Colors.ACCENT) | curses.A_BOLD)
+        elif self.tab == 0:
             info = f"Sort: {'Priority' if self.sort == 'priority' else 'Time'}  (s)"
             put(s, 2, max(x + 2, W - len(info) - 2), info, cp(Colors.DIM))
         put(s, 3, 1, "─" * (W - 2), cp(Colors.DIM))
         items = self.items()
         top, bottom = 4, H - 2
         sel = self.sel[self.tab] = max(0, min(self.sel[self.tab], len(items) - 1))
-        if self.tab == 0:
+        if self.tab == 0 and self.done_view:
+            self.draw_history(top, bottom, W, today)
+        elif self.tab == 0:
             self.draw_today(items, sel, top, bottom, W, today)
         else:
             self.draw_list(items, sel, top, bottom, W, self.draw_routine,
@@ -487,11 +512,136 @@ class App:
         elif self.msg:
             put(s, H - 1, 1, self.msg, cp(Colors.OK))
         else:
-            keys = ("a add  ␣ done  e edit  d delete  u undo  r redo  s sort  Tab routines  q quit" if self.tab == 0
-                    else "a add  e edit  ␣ on/off  d delete  u undo  r redo  Tab today  q quit")
-            put(s, H - 1, 1, keys, cp(Colors.DIM))
+            put(s, H - 1, 1, self.key_hints(W - 2), cp(Colors.DIM))
         s.noutrefresh()
         curses.doupdate()
+
+    # Footer hints, most useful first: the ones at the end of `drop` go first when the terminal is narrow.
+    HINTS = {
+        "today": ["a add", "␣ done", "e edit", "d delete", "u/r undo/redo", "s sort", "h history",
+                  "Tab routines", "q quit"],
+        "routines": ["a add", "e edit", "␣ on/off", "d delete", "u/r undo/redo", "Tab today", "q quit"],
+        "history": ["↑↓ scroll", "␣ back to Today", "u/r undo/redo", "h/Esc close", "q quit"],
+    }
+    DROP = ["e edit", "s sort", "Tab routines", "Tab today", "u/r undo/redo", "h history", "d delete"]
+
+    def key_hints(self, width: int) -> str:
+        hints = list(self.HINTS["history" if self.tab == 0 and self.done_view else
+                                ("today" if self.tab == 0 else "routines")])
+        for h in self.DROP:
+            if len("  ".join(hints)) <= width:
+                break
+            if h in hints:
+                hints.remove(h)
+        return "  ".join(hints)
+
+    def history_lines(self, today: date) -> list[tuple]:
+        """The History list as lines: ("summary", text), ("gap",), ("day", label, count), ("task", entry)."""
+        days = self.store.history(today)
+        lines: list[tuple] = [("summary", history_summary(days, self.store.streak(today)))]
+        for rec in days:
+            if not rec.entries and not rec.today:
+                continue
+            lines += [("gap",), ("day", day_label(rec.day, today), day_count(rec))]
+            lines += [("task", e) for e in rec.entries]
+        return lines
+
+    def history_tasks(self) -> list[DayEntry]:
+        return [ln[1] for ln in self.history_lines(date.today()) if ln[0] == "task"]
+
+    def draw_history(self, top, bottom, W, today) -> None:
+        lines = self.history_lines(today)
+        rows = bottom - top
+        tasks = [i for i, ln in enumerate(lines) if ln[0] == "task"]
+        if rows <= 0:
+            return
+        if not tasks:
+            empty = "Nothing here yet: finished tasks will show up by day."
+            put(self.scr, top + min(1, rows - 1), max(1, (W - vlen(empty)) // 2), empty, cp(Colors.DIM))
+            return
+        self.hist_sel = max(0, min(self.hist_sel, len(tasks) - 1))
+        at = tasks[self.hist_sel]
+        # keep the selection on screen; scrolling up to a day's first task brings its date line along
+        first = at - 1 if lines[at - 1][0] == "day" else at
+        first = 0 if self.hist_sel == 0 else first
+        if first < self.hist_scroll:
+            self.hist_scroll = first
+        elif at >= self.hist_scroll + rows:
+            self.hist_scroll = at - rows + 1
+        self.hist_scroll = max(0, min(self.hist_scroll, len(lines) - rows))
+        for i, ln in enumerate(lines[self.hist_scroll:self.hist_scroll + rows]):
+            y = top + i
+            if ln[0] == "summary":
+                put(self.scr, y, 2, ln[1], cp(Colors.DIM))
+            elif ln[0] == "day":
+                put(self.scr, y, 2, ln[1], cp(Colors.ACCENT) | curses.A_BOLD)
+                put(self.scr, y, max(2 + len(ln[1]) + 2, W - 4 - len(ln[2])), ln[2], cp(Colors.DIM))  # clear of the arrows
+            elif ln[0] == "task":
+                self.draw_done_task(y, ln[1], self.hist_scroll + i == at, W)
+        if self.hist_scroll > 0:
+            put(self.scr, top, W - 3, "▲", cp(Colors.DIM))
+        if self.hist_scroll + rows < len(lines):
+            put(self.scr, bottom - 1, W - 3, "▼", cp(Colors.DIM))
+
+    def draw_done_task(self, y, e: DayEntry, selected: bool, W) -> None:
+        """A History row. Done: green tick, no strikethrough (every row would be struck). Not done: dimmed,
+        with ✗ for a missed routine task or → for a task that moved on to the next day."""
+        sel_pair = cp(Colors.SEL) if selected else 0
+        done = e.outcome == "done"
+        quiet = sel_pair if selected else cp(Colors.DIM)
+        if selected:
+            put(self.scr, y, 0, " " * W, sel_pair)
+        if done:
+            put(self.scr, y, 4, "[✓]", (cp(Colors.OK_SEL) if selected else cp(Colors.OK)) | curses.A_BOLD)
+            put(self.scr, y, 8, PRI_SHORT[e.priority], (sel_pair if selected else cp(PRI_COLOR[e.priority])))
+        else:
+            put(self.scr, y, 4, "[✗]" if e.outcome == "missed" else "[→]", quiet)
+            put(self.scr, y, 8, PRI_SHORT[e.priority], quiet)
+        x_time = W - 2 - 5 - 2  # leave room for the scroll arrows
+        x_routine = x_time - 4
+        x_label = x_time - 12
+        title_w = max(4, (x_label if not done else x_routine) - 1 - 12)
+        title = fit(e.title, title_w)
+        put(self.scr, y, 12, title, sel_pair if done else quiet)
+        if e.time:
+            put(self.scr, y, x_time, e.time, quiet)
+        if e.routine:
+            put(self.scr, y, x_routine, "⟳", quiet)
+        if not done:
+            put(self.scr, y, x_label, "missed" if e.outcome == "missed" else "carried", quiet)
+
+    def history_key(self, ch) -> None:
+        tasks = self.history_tasks()
+        if ch in ("h", "\x1b"):
+            self.done_view = False
+        elif ch in (curses.KEY_DOWN, "j"):
+            self.hist_sel = min(len(tasks) - 1, self.hist_sel + 1)
+        elif ch in (curses.KEY_UP, "k"):
+            self.hist_sel = max(0, self.hist_sel - 1)
+        elif ch in (curses.KEY_HOME, "g"):
+            self.hist_sel = 0
+        elif ch in (curses.KEY_END, "G"):
+            self.hist_sel = len(tasks) - 1
+        elif ch in (curses.KEY_NPAGE, curses.KEY_PPAGE):
+            step = max(1, self.scr.getmaxyx()[0] - 8)
+            self.hist_sel += step if ch == curses.KEY_NPAGE else -step
+        elif ch in (" ", "x") and tasks:
+            e = tasks[max(0, min(self.hist_sel, len(tasks) - 1))]
+            t = next((t for t in self.store.tasks if t.id == e.task_id), None)
+            if e.outcome != "done":
+                self.msg = "Only finished tasks can be moved back to Today"
+            elif t is None:
+                self.msg = "That task is no longer on the board (finished tasks are cleared after 30 days)"
+            elif not t.done:
+                self.msg = f"“{t.title}” is already back on Today"
+            elif t.routine_id and t.date < date.today().isoformat():
+                self.msg = "That routine's task for today is already on the board"
+            else:
+                self.confirm = (f"Move “{t.title}” back to Today?", lambda: self.move_back(t))
+
+    def move_back(self, t: Task) -> None:
+        self.do(f"untick “{t.title}”", lambda: self.store.toggle(t.id))
+        self.msg = f"“{t.title}” is back on Today  (u to undo)"
 
     def draw_list(self, items, sel, top, bottom, W, draw_row, empty="", offset=0) -> None:
         """Rows top..bottom-1, scrolled so the selection (global index sel; this list starts at
@@ -555,7 +705,7 @@ class App:
         x_time = W - 2 - 5
         x_remind, x_routine, x_overdue = x_time - 2, x_time - 4, x_time - 12
         title_w = max(4, x_overdue - 1 - 10)
-        title = t.title if len(t.title) <= title_w else t.title[: title_w - 1] + "…"
+        title = fit(t.title, title_w)
         if t.done:
             put(self.scr, y, 10, strike(title), sel_pair | curses.A_DIM if selected else cp(Colors.DIM))
         else:
@@ -577,7 +727,7 @@ class App:
         put(self.scr, y, 4, PRI_SHORT[r.priority], (sel_pair if selected else cp(PRI_COLOR[r.priority])) | curses.A_BOLD)
         desc = r.describe() + ("" if r.active else "  (paused)")
         title_w = max(10, W - 9 - len(desc) - 4)
-        title = r.title if len(r.title) <= title_w else r.title[: title_w - 1] + "…"
+        title = fit(r.title, title_w)
         put(self.scr, y, 8, title, sel_pair | (0 if r.active else curses.A_DIM))
         put(self.scr, y, W - len(desc) - 2, desc, sel_pair if selected else cp(Colors.DIM))
 
@@ -633,6 +783,8 @@ class App:
         self.msg = f"{'Redid' if redo else 'Undid'} {change.label}"
         # show what changed: go to its tab and select it if it's there
         self.tab = 1 if any(kind == "routines" for kind, *_ in change.items) else 0
+        if self.tab == 1:
+            self.done_view = False
         ids = {id_ for _, id_, *_ in change.items}
         for i, it in enumerate(self.items()):
             if it.id in ids:
@@ -649,8 +801,12 @@ class App:
         self.msg = ""
         if ch in ("q", "Q"):
             return False
+        if self.tab == 0 and self.done_view and ch not in ("\t", curses.KEY_BTAB, "1", "2", "t", "u", "r"):
+            self.history_key(ch)
+            return True
         if ch in ("\t", curses.KEY_BTAB, "1", "2", "t"):
             self.tab = {"1": 0, "t": 0, "2": 1}.get(ch, 1 - self.tab)
+            self.done_view = False
         elif ch in (curses.KEY_DOWN, "j"):
             self.sel[self.tab] = min(len(items) - 1, self.sel[self.tab] + 1)
         elif ch in (curses.KEY_UP, "k"):
@@ -661,6 +817,8 @@ class App:
             self.sel[self.tab] = len(items) - 1
         elif ch in ("a", "n", "+"):
             self.add()
+        elif ch == "h" and self.tab == 0:
+            self.done_view, self.hist_sel, self.hist_scroll = True, 0, 0
         elif ch in ("s",) and self.tab == 0:
             self.store.set_sort("time" if self.sort == "priority" else "priority")
             self.msg = f"Sorted by {self.sort}"
@@ -767,6 +925,57 @@ def print_today(store: Store) -> None:
             extra.append(c("31", "overdue"))
         title = c("2", t.title) if t.done else t.title
         print(f"{i:>3}. {box} {c(pc[t.priority], PRI_SHORT[t.priority])} {title}  {c('2', ' '.join(extra))}")
+
+
+def day_label(d: date, today: date) -> str:
+    name = {0: "Today · ", 1: "Yesterday · "}.get((today - d).days, "")
+    return f"{name}{d:%a} {d.day} {d:%b}"
+
+
+def day_count(rec: DayRecord) -> str:
+    """'4 of 6 done', '2 of 5 so far' (today), '3 done' (before recording began), '· estimated' if LockIN
+    wasn't running that day and the rest was worked out afterwards."""
+    if rec.total is None:
+        text = f"{rec.done} done"
+    elif rec.today:
+        text = f"{rec.done} of {rec.total} so far"
+    else:
+        text = f"{rec.done} of {rec.total} done"
+    return text + (" · estimated" if rec.estimated else "")
+
+
+def history_summary(days: list[DayRecord], streak: int) -> str:
+    """'52 done in 30 days · 78% · 6-day streak'. The % counts finished days whose total is known."""
+    done = sum(r.done for r in days)
+    known = [r for r in days if r.total and not r.today]
+    parts = [f"{done} done in 30 days"]
+    if known:
+        parts.append(f"{round(100 * sum(r.done for r in known) / sum(r.total for r in known))}% of planned")
+    if streak:
+        parts.append(f"{streak}-day streak")
+    return " · ".join(parts)
+
+
+def print_history(store: Store) -> None:
+    today = date.today()
+    days = store.history(today)
+    tty = sys.stdout.isatty()
+    c = (lambda code, s: f"\033[{code}m{s}\033[0m") if tty else (lambda code, s: s)
+    print(c("1;35", "LockIN") + " · history   " + c("2", history_summary(days, store.streak(today))))
+    if not any(r.entries for r in days):
+        print(c("2", "  Nothing here yet: finished tasks will show up by day."))
+    pc = {1: "1;31", 2: "1;33", 3: "1;36"}
+    for rec in days:
+        if not rec.entries and not rec.today:
+            continue
+        print("\n" + c("1;35", day_label(rec.day, today)) + c("2", f"  {day_count(rec)}"))
+        for e in rec.entries:
+            extra = " ".join(x for x in (e.time, "⟳" if e.routine else None) if x)
+            if e.outcome == "done":
+                print(f"  {c('32', '[✓]')} {c(pc[e.priority], PRI_SHORT[e.priority])} {e.title}  {c('2', extra)}")
+            else:
+                mark, label = ("[✗]", "missed") if e.outcome == "missed" else ("[→]", "carried")
+                print(c("2", f"  {mark} {PRI_SHORT[e.priority]} {e.title}  {label}  {extra}".rstrip()))
 
 
 POPUP_MS = 15_000  # how long a Medium/Low reminder stays on screen (notification shells may cap this)
@@ -892,6 +1101,7 @@ def main(argv=None) -> None:
     a.add_argument("-r", "--remind", action="store_true")
     d = sub.add_parser("done", help="tick (or untick) task N from `lockin ls`")
     d.add_argument("n", type=int)
+    sub.add_parser("history", help="print what you finished in the last 30 days")
     sub.add_parser("routines", help="list routines")
     r = sub.add_parser("routine", help="add a routine")
     r.add_argument("title", nargs="+")
@@ -939,6 +1149,8 @@ def main(argv=None) -> None:
             was_done = t.done
             store.toggle(t.id)
             print(f"{'Not done' if was_done else 'Done'}: {t.title}")
+        elif args.cmd == "history":
+            print_history(store)
         elif args.cmd == "routines":
             if not store.routines:
                 print("No routines yet. Example: lockin routine \"One LeetCode problem\" --daily -t 7:00")

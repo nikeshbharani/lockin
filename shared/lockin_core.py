@@ -268,6 +268,41 @@ class Routine:
         return None
 
 
+@dataclass
+class DayEntry:
+    """One task's line in History: what became of it that day."""
+    title: str
+    priority: int
+    time: str | None
+    outcome: str              # done | missed (a routine task left undone) | carried (a one-off moved on undone)
+    task_id: str | None       # None: a routine day LockIN wasn't running for, so no task was ever made
+    routine: bool = False
+    overdue_days: int = 0
+
+    @classmethod
+    def of_task(cls, t: Task, outcome: str) -> "DayEntry":
+        return cls(t.title, t.priority, t.time, outcome, t.id, bool(t.routine_id))
+
+    @classmethod
+    def of_row(cls, r: dict) -> "DayEntry":
+        return cls(r["title"], r["priority"] if r["priority"] in PRIORITIES else 2, r["time"], r["outcome"],
+                   r["task_id"], r["kind"] == "routine" or bool(r["routine_id"]), r["overdue_days"] or 0)
+
+    def order(self):
+        return ({"done": 0, "missed": 1, "carried": 2}.get(self.outcome, 3), self.priority, self.time or "99", self.title)
+
+
+@dataclass
+class DayRecord:
+    """One day in History."""
+    day: date
+    entries: list[DayEntry]
+    done: int
+    total: int | None         # None: only finished tasks are known (before the history log began)
+    estimated: bool = False   # some of it was worked out afterwards (LockIN wasn't running that day)
+    today: bool = False       # still going: total is "so far"
+
+
 def sort_tasks(tasks: list[Task], mode: str = "priority") -> list[Task]:
     """Unfinished first. 'priority': High->Low, then time, then created.
     'time': timed tasks earliest first, untimed after, then priority."""
@@ -439,6 +474,79 @@ class Store:
         items = [t for t in self.tasks
                  if t.date == ts or (t.date < ts and not t.done) or (t.done and t.done_on == ts)]
         return sort_tasks(items, mode or self.settings.get("sort", "priority"))
+
+    HISTORY_DAYS = 30
+
+    def done_day(self, t: Task) -> date | None:
+        try:
+            return date.fromisoformat(t.done_on or t.date)  # tasks ticked before done_on existed: their date
+        except ValueError:
+            return None
+
+    def history(self, today: date | None = None, days: int = HISTORY_DAYS) -> list["DayRecord"]:
+        """The last `days` days (today included), newest first: what was done each day and, from the day
+        the history log started recording, what wasn't (missed routine tasks, tasks carried over).
+
+        Past days come from the history log; today, still going, from the board. If the log can't be read,
+        past days fall back to the finished tasks data.json still holds (done counts only)."""
+        today = today or date.today()
+        ts, start = today.isoformat(), today - timedelta(days=days - 1)
+        out: list[DayRecord] = []
+        board = self.today_tasks(today)
+        done_today = [t for t in board if t.done and self.done_day(t) == today]
+        if board:
+            out.append(DayRecord(today, [DayEntry.of_task(t, "done") for t in done_today],
+                                 done=len(done_today), total=len(board), today=True))
+        try:
+            past = self._logged_days(start, today - timedelta(days=1))
+        except Exception as e:  # noqa: BLE001 - History still shows something if the log is unreadable
+            self.log.report(e)
+            past = self._board_days(start, today - timedelta(days=1))
+        out += past
+        out.sort(key=lambda r: r.day, reverse=True)
+        return out
+
+    def _logged_days(self, start: date, end: date) -> list["DayRecord"]:
+        if end < start:
+            return []
+        since = self.log.recording_since() or "9999-12-31"
+        by_day: dict[str, list[dict]] = {}
+        for row in self.log.day_rows(start.isoformat(), end.isoformat()):
+            if row["outcome"] != "paused":  # a paused routine wasn't due, so it's not part of the day
+                by_day.setdefault(row["day"], []).append(row)
+        records = []
+        for d, rows in by_day.items():
+            entries = sorted((DayEntry.of_row(r) for r in rows), key=DayEntry.order)
+            done = sum(e.outcome == "done" for e in entries)
+            # before recording began only finished tasks are known, so there's no "of y"
+            total = len(entries) if d >= since else None
+            records.append(DayRecord(date.fromisoformat(d), entries, done=done, total=total,
+                                     estimated=any(r["estimated"] for r in rows)))
+        return records
+
+    def _board_days(self, start: date, end: date) -> list["DayRecord"]:
+        by_day: dict[date, list[Task]] = {}
+        for t in self.tasks:
+            d = self.done_day(t) if t.done else None
+            if d and start <= d <= end:
+                by_day.setdefault(d, []).append(t)
+        return [DayRecord(d, sorted((DayEntry.of_task(t, "done") for t in ts), key=DayEntry.order),
+                          done=len(ts), total=None) for d, ts in by_day.items()]
+
+    def streak(self, today: date | None = None) -> int:
+        """Days in a row with at least one task finished, up to today. Today not counting yet doesn't break it."""
+        today = today or date.today()
+        days = {self.done_day(t) for t in self.tasks if t.done}
+        try:
+            days |= {date.fromisoformat(d) for d in self.log.done_days()}
+        except Exception as e:  # noqa: BLE001
+            self.log.report(e)
+        d = today if today in days else today - timedelta(days=1)
+        n = 0
+        while d in days:
+            n += 1
+            d -= timedelta(days=1)
+        return n
 
     def upcoming_tasks(self, today: date | None = None) -> list[Task]:
         ts = (today or date.today()).isoformat()

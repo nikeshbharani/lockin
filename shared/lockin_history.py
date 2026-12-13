@@ -540,6 +540,27 @@ class HistoryLog:
         return missed
 
     # ---------- reading out ----------
+    def day_rows(self, start: str, end: str) -> list[dict]:
+        """What happened to each task on each day from start to end (inclusive), with the task's (or, for
+        a day the routine never put a task on the board, the routine's) title, priority, time and kind."""
+        sql = """
+            SELECT d.day, d.task_id, d.routine_id, d.outcome, d.overdue_days, d.estimated,
+                   COALESCE(t.title, r.title, '?') AS title, COALESCE(t.priority, r.priority, 2) AS priority,
+                   COALESCE(t.time, r.time) AS time, COALESCE(t.kind, 'routine') AS kind
+            FROM task_days d
+            LEFT JOIN tasks t ON t.id = d.task_id
+            LEFT JOIN routines r ON r.id = d.routine_id
+            WHERE d.day BETWEEN ? AND ?
+            ORDER BY d.day, d.id"""
+        return [dict(r) for r in self.connect().execute(sql, (start, end))]
+
+    def done_days(self) -> set[str]:
+        """Every day with at least one task done."""
+        return {r[0] for r in self.connect().execute("SELECT DISTINCT day FROM task_days WHERE outcome = 'done'")}
+
+    def recording_since(self) -> str | None:
+        return self.meta(self.connect(), "recording_since")
+
     def export(self, year: int | None = None) -> dict[str, list[dict]]:
         """Every table as a list of rows. With a year: that year's events and board days only (the
         snapshot tables are always whole, as tasks and routines outlive a year)."""

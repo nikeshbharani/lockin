@@ -11,6 +11,7 @@ from lockin_core import History, Routine, Store, Task
 from lockin_history import DB_NAME, HistoryLog
 
 THU = date(2026, 12, 3)
+WED = THU - timedelta(days=1)
 FRI, SAT, SUN, MON = (THU + timedelta(days=n) for n in range(1, 5))
 
 
@@ -341,6 +342,114 @@ class YearAndExport(Base):
         files = self.store.log.export_csv(Path(self.dir.name) / "csv")
         self.assertEqual(len(files), 6)
         self.assertTrue((Path(self.dir.name) / "csv" / "tasks.csv").read_text().startswith("id,title"))
+
+
+class HistoryView(Base):
+    """Store.history(): what the History list shows. Past days from the log, today from the board."""
+
+    def setUp(self):
+        super().setUp()
+        self.store.refresh_day(THU)  # recording starts on Thursday
+
+    def routine(self, title, **kw):
+        r = Routine(title=title, created="2026-12-01T09:00:00", **kw)
+        self.store.routines.append(r)
+        self.store.save()
+        return r
+
+    def tick(self, t, on):
+        self.store.update_task(t.id, done=True, done_on=on.isoformat())
+
+    def day(self, history, d):
+        return next(r for r in history if r.day == d)
+
+    def test_x_of_y_with_what_was_missed(self):
+        self.routine("LeetCode", repeat="daily", priority=1)
+        self.routine("Gym", repeat="days", days=[3], active=False)       # paused: not part of the day
+        self.store.refresh_day(THU)
+        done = self.store.add_task("Reply", date=THU.isoformat(), time="18:00")
+        self.tick(done, THU)
+        self.store.add_task("Plan trip", date=THU.isoformat(), priority=3)
+        self.store.refresh_day(FRI)
+        thu = self.day(self.store.history(FRI), THU)
+        self.assertEqual((thu.done, thu.total, thu.estimated, thu.today), (1, 3, False, False))
+        self.assertEqual([(e.title, e.outcome, e.routine) for e in thu.entries],
+                         [("Reply", "done", False), ("LeetCode", "missed", True), ("Plan trip", "carried", False)])
+        self.assertEqual(thu.entries[0].time, "18:00")
+
+    def test_today_counts_so_far_and_lists_only_what_is_done(self):
+        a = self.store.add_task("A", date=FRI.isoformat())
+        self.store.add_task("B", date=FRI.isoformat())
+        self.store.refresh_day(FRI)
+        self.store.toggle(a.id)
+        self.store.update_task(a.id, done_on=FRI.isoformat())
+        fri = self.store.history(FRI)[0]
+        self.assertEqual((fri.day, fri.today, fri.done, fri.total, [e.title for e in fri.entries]),
+                         (FRI, True, 1, 2, ["A"]))
+
+    def test_days_laptop_was_off_are_marked_estimated(self):
+        self.routine("LeetCode", repeat="daily")
+        self.store.refresh_day(SUN)                                        # Fri and Sat not seen
+        sat = self.day(self.store.history(SUN), SAT)
+        self.assertEqual((sat.done, sat.total, sat.estimated), (0, 1, True))
+        self.assertEqual((sat.entries[0].outcome, sat.entries[0].task_id), ("missed", None))
+
+    def test_before_recording_only_done_counts(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "data.json"
+            old = Store(path)
+            old.log.path = Path(d) / "elsewhere.db"                    # an install from before the log
+            old.tasks.append(Task(title="Done before", date="2026-12-01", done=True, done_on="2026-12-02"))
+            old.save()
+            old.log.close()
+            s = Store(path)
+            s.refresh_day(THU)                                         # recording starts: the task is imported
+            rec = self.day(s.history(THU), date(2026, 12, 2))
+            self.assertEqual((rec.done, rec.total, [e.title for e in rec.entries]), (1, None, ["Done before"]))
+            s.log.close()
+
+    def test_last_30_days_only(self):
+        for back in (30, 29):
+            d = MON + timedelta(days=30) - timedelta(days=back)
+            self.store.refresh_day(d)
+            t = self.store.add_task(f"{back} days ago", date=d.isoformat())
+            self.tick(t, d)
+        today = MON + timedelta(days=30)
+        self.store.refresh_day(today)
+        titles = [e.title for r in self.store.history(today) for e in r.entries if e.outcome == "done"]
+        self.assertEqual(titles, ["29 days ago"])
+
+    def test_a_day_with_only_paused_routines_is_left_out(self):
+        self.routine("Gym", repeat="daily", active=False)
+        self.store.refresh_day(SAT)
+        self.assertEqual([r.day for r in self.store.history(SAT) if r.entries], [])
+
+    def test_unreadable_log_falls_back_to_the_board(self):
+        t = self.store.add_task("Done Thursday", date=THU.isoformat())
+        self.tick(t, THU)
+        self.store.log.close()
+        (self.path.parent / DB_NAME).unlink()
+        (self.path.parent / DB_NAME).mkdir()                            # can't be opened as a database
+        thu = self.day(self.store.history(FRI), THU)
+        self.assertEqual((thu.done, thu.total, [e.title for e in thu.entries]), (1, None, ["Done Thursday"]))
+        self.assertTrue((self.path.parent / "lockin_history_errors.log").exists())
+
+    def test_streak_counts_logged_days(self):
+        for d in (THU, FRI, SAT):
+            self.store.refresh_day(d)
+            t = self.store.add_task(f"on {d}", date=d.isoformat())
+            self.tick(t, d)
+        self.store.refresh_day(SUN)
+        self.assertEqual(self.store.streak(SUN), 3)                      # nothing yet today: still counts
+        self.assertEqual(self.store.streak(SUN + timedelta(days=2)), 0)
+
+    def test_old_done_tasks_without_done_on_use_their_date(self):
+        self.store.tasks.append(Task(title="Legacy", date=WED.isoformat(), done=True))
+        self.store.save()
+        self.store.log.close()
+        (self.path.parent / DB_NAME).unlink()
+        (self.path.parent / DB_NAME).mkdir()
+        self.assertEqual([r.day for r in self.store.history(THU) if not r.today], [WED])
 
 
 class RandomUse(unittest.TestCase):

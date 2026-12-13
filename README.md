@@ -52,11 +52,19 @@ third, ticked and struck through.
 | `Enter` or `e` | edit | edit |
 | `d` | delete | delete (asks first) |
 | `u` / `r` | undo / redo | undo / redo |
+| `h` | history: last 30 days | |
 | `s` | switch sort: priority ↔ time | |
 | `p` | cycle priority | |
 | `Tab` | switch tab | switch tab |
 | `↑↓` / `jk` | move | move |
 | `q` | quit | quit |
+
+**History** (`h` on the Today tab) shows the last 30 days in place of the Today list, newest first: what you
+finished each day (`[✓]`), what you missed (`[✗]`, a routine's task left undone) and what moved on unfinished
+(`[→]`), with "4 of 6 done" per day, your completion rate and your streak. Days LockIN wasn't running (laptop
+off) are filled in from your routines and marked *estimated*. It reads the history log, so it only knows
+misses from the day the log started; before that it shows how many were done. `Space` on a finished task asks,
+then moves it back to Today, unticked. `h` or `Esc` closes it. `lockin history` prints the same in the shell.
 
 Undo goes back over your last 5 changes (adds, edits, deletes, ticks, pauses), until you quit or the day ends.
 
@@ -77,6 +85,7 @@ lockin routine "Gym" --days mon,wed,fri -t 6:30
 lockin routine "Dentist" --on 2026-12-18 -t 14:00
 lockin routines
 lockin export > history.json                          # the history log as JSON (--csv FOLDER for CSV files)
+lockin history                                        # what you finished in the last 30 days
 ```
 
 **Reminders** are on as soon as you install. `install.sh` sets up a systemd user timer that runs
