@@ -6,6 +6,7 @@
   lockin add "Title" [-p high|med|low] [-t 7:30] [-d tomorrow] [-r]
   lockin done N               tick task number N from `lockin ls`
   lockin upcoming             print tasks scheduled for later days
+  lockin date-order [auto|dmy|mdy|ymd]   how typed dates like 5/12 are read (default: your region)
   lockin history              print the last 30 days
   lockin routines             list routines
   lockin routine "Title" [--daily|--weekdays|--weekends|--days mon,wed|--on DATE] [-t 7:00] [-p high]
@@ -35,8 +36,8 @@ for p in (HERE, HERE.parent / "shared"):
         break
 
 from lockin_core import (DAY_NAMES, PRIORITIES, REPEAT_LABELS, REPEATS, DayEntry, DayRecord, History,  # noqa: E402
-                         Routine, Store, Task, fmt_stamp, parse_time, plan_date, reminder_text,
-                         upcoming_heading)
+                         Routine, Store, Task, date_example, fmt_stamp, parse_time, plan_date,
+                         reminder_text, upcoming_heading, ORDER_NAMES, detect_date_order)
 
 PRI_SHORT = {1: "!!!", 2: "!! ", 3: "!  "}
 PRI_ARG = {"high": 1, "h": 1, "1": 1, "medium": 2, "med": 2, "m": 2, "2": 2, "low": 3, "l": 3, "3": 3}
@@ -362,39 +363,41 @@ def edit_date(iso: str) -> str:
     return iso
 
 
-def task_form(task: Task | None, shown: str = "") -> Form:
-    """`shown`: the date text the edit form starts with (edit_date of the task's date)."""
+def task_form(task: Task | None, shown: str = "", order: str = "dmy") -> Form:
+    """`shown`: the date text the edit form starts with (edit_date of the task's date). `order`: how dates
+    are read (Store.date_order), for the example in the help line."""
     t = task
     return Form("Edit task" if t else "New task", [
         Field("title", "Task", "text", t.title if t else "", hint="What do you need to do?"),
         Field("priority", "Priority", "choice", [p for p, _ in PRI_OPTS].index(t.priority) if t else 1, PRI_OPTS),
         Field("date", "Date", "text", shown if t else "",
-              placeholder="--/--", help="Date: today · tomorrow · fri · +3 · 25/12 · empty = today"),
+              placeholder="--/--", help=f"Date: today · tomorrow · fri · +3 · {date_example(order)} · empty = today"),
         Field("time", "Time", "text", t.time or "" if t else "", placeholder="--:--",
               help="Time: 7 · 7:30 · 0730 · 19:00 · 6pm (empty = any time)", beside=True),
         Field("remind", "Reminder", "toggle", t.remind if t else False),
     ], info=[("Added", fmt_stamp(t.created))] if t else None)
 
 
-def validate_task(v: dict, task: Task | None = None, shown: str = "") -> dict:
+def validate_task(v: dict, task: Task | None = None, shown: str = "", order: str = "dmy") -> dict:
     """`task`/`shown` when editing: a date field left as shown keeps the task's date, even a passed one."""
     title = v["title"].strip()
     if not title:
         raise ValueError("Give the task a name")
     tm = parse_time(v["time"])
-    day = plan_date(v["date"], current=task.date, shown=shown) if task else plan_date(v["date"])
+    day = plan_date(v["date"], current=task.date, shown=shown, order=order) if task else \
+        plan_date(v["date"], order=order)
     return dict(title=title, priority=PRI_OPTS[v["priority"]][0], time=tm,
                 date=day, remind=bool(v["remind"] and tm))
 
 
-def routine_form(r: Routine | None) -> Form:
+def routine_form(r: Routine | None, order: str = "dmy") -> Form:
     return Form("Edit routine" if r else "New routine", [
         Field("title", "Task", "text", r.title if r else "", hint="e.g. One LeetCode problem"),
         Field("repeat", "Repeat", "choice", REPEATS.index(r.repeat) if r else 0, REPEAT_OPTS),
         Field("days", "Days", "days", list(r.days) if r else [0, 2, 4],
               visible=lambda vals: REPEATS[vals["repeat"]] == "days"),
         Field("date", "Date", "text", (r.date or "") if r else "", placeholder="--/--",
-              help="Date: tomorrow · fri · +3 · 25/12 · 2026-12-25", visible=lambda vals: REPEATS[vals["repeat"]] == "once"),
+              help=f"Date: tomorrow · fri · +3 · {date_example(order)} · 2026-12-25", visible=lambda vals: REPEATS[vals["repeat"]] == "once"),
         Field("time", "Time", "text", (r.time or "") if r else "", placeholder="--:--",
               help="Time: 7 · 7:30 · 0730 · 19:00 · 6pm (empty = any time)", beside=True),
         Field("priority", "Priority", "choice", [p for p, _ in PRI_OPTS].index(r.priority) if r else 1, PRI_OPTS),
@@ -403,7 +406,7 @@ def routine_form(r: Routine | None) -> Form:
     ])
 
 
-def validate_routine(v: dict, routine: Routine | None = None) -> dict:
+def validate_routine(v: dict, routine: Routine | None = None, order: str = "dmy") -> dict:
     """`routine` when editing: its one-date date left as it was is kept, even if that day has passed."""
     title = v["title"].strip()
     if not title:
@@ -417,8 +420,8 @@ def validate_routine(v: dict, routine: Routine | None = None) -> dict:
     if repeat == "once":
         if not v["date"].strip():
             raise ValueError("Pick a date for a one-date routine")
-        out["date"] = plan_date(v["date"], current=routine.date, shown=routine.date or "") \
-            if routine else plan_date(v["date"])
+        out["date"] = plan_date(v["date"], current=routine.date, shown=routine.date or "", order=order) \
+            if routine else plan_date(v["date"], order=order)
     if repeat == "once" and out["active"] and out["date"] < date.today().isoformat():
         raise ValueError("That date has passed: pick a new one, or turn Active off")
     if out["remind"] and not out["time"]:
@@ -856,7 +859,8 @@ class App:
     # ---- actions ----
     def add(self) -> None:
         if self.tab == 0:
-            res = task_form(None).run(self.scr, validate_task)
+            order = self.store.date_order
+            res = task_form(None, order=order).run(self.scr, lambda v: validate_task(v, order=order))
             if res:
                 self.do(f"add “{res['title']}”", lambda: self.store.add_task(**res))
                 if res["date"] > date.today().isoformat():
@@ -865,7 +869,8 @@ class App:
                 else:
                     self.msg = f"Added “{res['title']}”"
         else:
-            res = routine_form(None).run(self.scr, validate_routine)
+            order = self.store.date_order
+            res = routine_form(None, order).run(self.scr, lambda v: validate_routine(v, order=order))
             if res:
                 self.do(f"add routine “{res['title']}”", lambda: self.store.add_routine(**res))
                 r = self.store.routines[-1]
@@ -876,7 +881,8 @@ class App:
             if item.routine_id:
                 self.msg = "This came from a routine: edits apply to today only. Change the routine in Routines."
             shown = edit_date(item.date)  # once, so the form and the check agree even across midnight
-            res = task_form(item, shown).run(self.scr, lambda v: validate_task(v, item, shown))
+            order = self.store.date_order
+            res = task_form(item, shown, order).run(self.scr, lambda v: validate_task(v, item, shown, order))
             if res:
                 self.do(f"edit “{res['title']}”", lambda: self.store.update_task(item.id, **res))
                 today = date.today().isoformat()
@@ -887,7 +893,8 @@ class App:
                 else:
                     self.msg = "Task updated"
         else:
-            res = routine_form(item).run(self.scr, lambda v: validate_routine(v, item))
+            order = self.store.date_order
+            res = routine_form(item, order).run(self.scr, lambda v: validate_routine(v, item, order))
             if res:
                 self.do(f"edit routine “{res['title']}”", lambda: self.store.update_routine(item.id, **res))
                 self.msg = "Routine updated"
@@ -1071,6 +1078,19 @@ def print_today(store: Store) -> None:
     n = len(store.upcoming_tasks(today))
     if n:
         print(c("2", f"  {n} coming up on later days: lockin upcoming"))
+
+
+def print_date_order(store: Store) -> None:
+    order = store.date_order
+    detected, where = detect_date_order()
+    set_by = "your setting" if store.settings.get("date_order") else where
+    print(f"Dates are read {ORDER_NAMES[order]}: {date_example(order)} is 25 Dec, "
+          f"{date_example(order, year=True)} with the year (from {set_by}).")
+    if store.settings.get("date_order"):
+        print(f"Without that setting it would be {ORDER_NAMES[detected]}, from {where}. "
+              "`lockin date-order auto` goes back to it.")
+    else:
+        print("Change it with: lockin date-order dmy | mdy | ymd")
 
 
 def print_upcoming(store: Store) -> None:
@@ -1267,6 +1287,8 @@ def main(argv=None) -> None:
     d.add_argument("n", type=int)
     sub.add_parser("history", help="print what you finished in the last 30 days")
     sub.add_parser("upcoming", help="print tasks scheduled for later days")
+    do = sub.add_parser("date-order", help="how typed dates like 5/12 are read: auto (your region), dmy, mdy or ymd")
+    do.add_argument("order", nargs="?", choices=["auto", "dmy", "mdy", "ymd"])
     sub.add_parser("routines", help="list routines")
     r = sub.add_parser("routine", help="add a routine")
     r.add_argument("title", nargs="+")
@@ -1303,7 +1325,7 @@ def main(argv=None) -> None:
         elif args.cmd == "add":
             tm = parse_time(args.time) if args.time else None
             t = store.add_task(" ".join(args.title), priority=PRI_ARG[args.priority], time=tm,
-                               date=plan_date(args.date), remind=args.remind and bool(tm))
+                               date=plan_date(args.date, order=store.date_order), remind=args.remind and bool(tm))
             when = "today" if t.date == date.today().isoformat() else upcoming_heading(t.date)[0].split(" · ")[-1]
             print(f"Added: {t.title} ({when}{' ' + t.time if t.time else ''})")
         elif args.cmd == "done":
@@ -1317,6 +1339,10 @@ def main(argv=None) -> None:
             print(f"{'Not done' if was_done else 'Done'}: {t.title}")
         elif args.cmd == "history":
             print_history(store)
+        elif args.cmd == "date-order":
+            if args.order:
+                store.set_date_order(args.order)
+            print_date_order(store)
         elif args.cmd == "upcoming":
             store.refresh_day()
             print_upcoming(store)
@@ -1334,7 +1360,7 @@ def main(argv=None) -> None:
                 kw["days"] = sorted({[n.lower() for n in DAY_NAMES].index(x.strip()[:3].lower())
                                      for x in args.days.split(",") if x.strip()})
             if args.on:
-                kw["repeat"], kw["date"] = "once", plan_date(args.on)
+                kw["repeat"], kw["date"] = "once", plan_date(args.on, order=store.date_order)
             rt = store.add_routine(" ".join(args.title), **kw)
             print(f"Routine saved: {rt.title} — {rt.describe()}")
             timer = UNIT_DIR / "lockin-notify.timer"

@@ -84,6 +84,14 @@ passed is refused, since there's nothing left to plan on it. A day/month without
 one, before or after today: on 13 Dec, `1/1` is next January, but `11/11` is last month's and is refused.
 Editing an overdue task keeps its date unless you change it.
 
+**Day or month first?** Typed dates follow your computer's region: day first (`5/12` is 5 Dec, as in India
+or the UK) or month first (`12/5` is 5 Dec, as in the US). Year-first regions (Japan, China, Korea) type
+`2026/12/5`, or `12/5` without the year. With no region set, it's day first. `2026-12-05` and words like
+`tomorrow` work everywhere, and dates are always shown with the month's name ("Tue 15 Dec"), so they can't be
+misread. Many Linux installs default to US English (`en_US`): if that's not how you write dates, run
+`lockin date-order dmy` (or `mdy`, `ymd`; `auto` follows the region again). `lockin date-order` shows the
+current one.
+
 **Commands** (handy in scripts or your shell startup)
 
 ```bash
@@ -99,6 +107,7 @@ lockin routines
 lockin export > history.json                          # the history log as JSON (--csv FOLDER for CSV files)
 lockin history                                        # what you finished in the last 30 days
 lockin upcoming                                       # tasks scheduled for later days
+lockin date-order dmy                                 # read 5/12 as 5 Dec; mdy reads it as May 12; auto = region
 ```
 
 **Reminders** are on as soon as you install. `install.sh` sets up a systemd user timer that runs

@@ -82,7 +82,7 @@ Rows are only ever added.
 | `at` | `2026-12-12T07:42:10+05:30` | When it happened. Used for time-of-day insights such as "you finish most tasks before 10 am". For a `done` event imported on the first run, only the day is known, so it holds just the date. |
 | `day` | `2026-12-12` | The board day it belongs to. Usually the date of `at`. For `missed` and `carried`, written just after midnight, it is the day that ended. Group by this for daily, weekly or monthly figures. |
 | `entity` | `task` | What kind of thing changed: `task`, `routine`, `goal`, `settings` or `app`. |
-| `entity_id` | `a1f09c3e77b2` | Which one: the task, routine or goal ID. For `settings`, the setting's name (`sort`, `reminders`). For `app`, which app (`tui`, `desktop`). |
+| `entity_id` | `a1f09c3e77b2` | Which one: the task, routine or goal ID. For `settings`, the setting's name (`sort`, `date_order`, `reminders`). For `app`, which app (`tui`, `desktop`). |
 | `action` | `edited` | What happened. See the list below. |
 | `changes` | `{"priority": [2, 1]}` | The details, as JSON. For `edited`, each field that changed as `[old, new]`. For `created`, every starting value, so an item's full story starts from its creation. Empty for actions that need no detail. |
 | `source` | `tui` | What made the change. See the list below. Separates your own actions from LockIN's (`system`) and from undo. |

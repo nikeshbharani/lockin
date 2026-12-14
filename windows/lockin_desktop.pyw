@@ -21,7 +21,8 @@ for p in (HERE, HERE.parent / "shared"):
         break
 
 from lockin_core import (DAY_NAMES, PRIORITIES, REPEAT_LABELS, Routine, Store,  # noqa: E402
-                         Task, parse_time, plan_date, reminder_text, upcoming_heading)
+                         Task, date_example, parse_time, plan_date, reminder_text,
+                         upcoming_heading)
 
 IS_WIN = sys.platform.startswith("win")
 
@@ -182,7 +183,7 @@ class Editor(tk.Toplevel):
             # empty for today's (and overdue) tasks; left empty when editing, an overdue task keeps its date
             self.date_shown = "" if not item or item.date <= today else item.date
             self.date_var = tk.StringVar(value=self.date_shown)
-            self._entry(self.date_var, "today · tomorrow · fri · 25/12 · 2026-12-25")
+            self._entry(self.date_var, f"today · tomorrow · fri · {date_example(app.store.date_order)} · 2026-12-25")
 
         self._section("Time (optional)")
         self.time_var = tk.StringVar(value=(item.time or "") if item else "")
@@ -245,7 +246,8 @@ class Editor(tk.Toplevel):
                 self.day_btns.append(b)
             self._paint_days()
         elif key == "once":
-            self._entry(self.once_var, "e.g. 2026-12-25 · 25/12 · fri · +3", parent=self.extra)
+            self._entry(self.once_var, f"e.g. 2026-12-25 · {date_example(self.app.store.date_order)} · fri · +3",
+                        parent=self.extra)
         else:
             label(self.extra, {"daily": "Shows up on your board every morning.",
                                "weekdays": "Monday to Friday.",
@@ -274,8 +276,9 @@ class Editor(tk.Toplevel):
             pri = self.pri.value
             if self.kind == "task":
                 data = dict(title=title, priority=pri, time=tm, remind=remind,
-                            date=plan_date(self.date_var.get(), current=self.item.date, shown=self.date_shown)
-                            if self.item else plan_date(self.date_var.get()))
+                            date=plan_date(self.date_var.get(), current=self.item.date, shown=self.date_shown,
+                                           order=self.app.store.date_order)
+                            if self.item else plan_date(self.date_var.get(), order=self.app.store.date_order))
                 if self.item:
                     self.app.store.update_task(self.item.id, **data)
                 else:
@@ -290,8 +293,9 @@ class Editor(tk.Toplevel):
                 if rep == "once":
                     if not self.once_var.get().strip():
                         raise ValueError("Pick the date")
-                    data["date"] = plan_date(self.once_var.get(), current=self.item.date, shown=self.once_shown) \
-                        if self.item else plan_date(self.once_var.get())
+                    order = self.app.store.date_order
+                    data["date"] = plan_date(self.once_var.get(), current=self.item.date, shown=self.once_shown,
+                                             order=order) if self.item else plan_date(self.once_var.get(), order=order)
                     if data["active"] and data["date"] < date.today().isoformat():
                         raise ValueError("That date has passed: pick a new one, or untick Active")
                 if self.item:

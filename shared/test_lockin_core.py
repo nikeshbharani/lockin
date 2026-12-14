@@ -1,5 +1,7 @@
 """Run: python3 -m unittest shared/test_lockin_core.py"""
 import json
+import os
+import sys
 import tempfile
 import unittest
 from datetime import date, datetime, timedelta
@@ -7,6 +9,7 @@ from pathlib import Path
 
 from lockin_core import (History, Routine, Store, Task, fmt_stamp, ordinal, parse_date, parse_time,
                          plan_date, reminder_text, sort_tasks, upcoming_heading)
+import lockin_core
 
 THU = date(2026, 12, 3)   # Thursday
 SAT = date(2026, 12, 5)   # Saturday
@@ -392,6 +395,93 @@ class HandEditedData(Base):
         s.refresh_day(THU)          # and nothing downstream falls over
         s.today_tasks(THU)
         s.due_reminders()
+
+class DateOrderTests(Base):
+    """Is 5/12 the 5th of December or May 12th? Typed dates follow the region (or the date_order setting)."""
+
+    def detect(self, **env):
+        """detect_date_order() with only these locale variables set."""
+        from unittest import mock
+        clean = {k: v for k, v in os.environ.items() if k not in ("LC_ALL", "LC_TIME", "LANG")}
+        with mock.patch.dict(os.environ, {**clean, **env}, clear=True), mock.patch.object(sys, "platform", "linux"):
+            lockin_core.detect_date_order.cache_clear()
+            try:
+                return lockin_core.detect_date_order()
+            finally:
+                lockin_core.detect_date_order.cache_clear()
+
+    def test_patterns(self):
+        o = lockin_core._order_of
+        # POSIX (nl_langinfo) and Windows (short date) patterns
+        for pat, want in [("%m/%d/%Y", "mdy"), ("%d/%m/%y", "dmy"), ("%d.%m.%Y", "dmy"), ("%Y-%m-%d", "ymd"),
+                          ("%Y年%m月%d日", "ymd"), ("%e %b %Y", "dmy"), ("%-m/%-d/%y", "mdy"),
+                          ("M/d/yyyy", "mdy"), ("dd-MM-yyyy", "dmy"), ("yyyy/MM/dd", "ymd"), ("d.M.yyyy", "dmy"),
+                          ("%H:%M", None), ("", None), ("%y/%d/%m", None)]:  # y-d-m isn't a real order: ignored
+            self.assertEqual(o(pat), want, pat)
+
+    def test_region_detection(self):
+        self.assertEqual(self.detect(LANG="en_US.UTF-8")[0], "mdy")
+        self.assertEqual(self.detect(LANG="en_IN.UTF-8")[0], "dmy")
+        self.assertEqual(self.detect(LANG="en_GB.UTF-8")[0], "dmy")
+        self.assertEqual(self.detect(LANG="ja_JP.UTF-8")[0], "ymd")
+        self.assertEqual(self.detect(LANG="en_PH.UTF-8")[0], "mdy")
+        self.assertEqual(self.detect(LANG="de_DE.UTF-8@euro")[0], "dmy")
+        # no region chosen: day first, the most common (C's own %m/%d/%y says nothing about the user)
+        for env in ({}, {"LANG": "C"}, {"LANG": "C.UTF-8"}, {"LANG": "POSIX"}, {"LANG": ""}):
+            self.assertEqual(self.detect(**env), ("dmy", "the default, as no region is set"), env)
+        # dates follow LC_TIME, which LC_ALL overrides
+        self.assertEqual(self.detect(LANG="en_US.UTF-8", LC_TIME="en_IN.UTF-8")[0], "dmy")
+        self.assertEqual(self.detect(LANG="en_IN.UTF-8", LC_TIME="en_US.UTF-8")[0], "mdy")
+        self.assertEqual(self.detect(LC_ALL="en_US.UTF-8", LC_TIME="en_IN.UTF-8")[0], "mdy")
+        self.assertIn("en_US.UTF-8", self.detect(LANG="en_US.UTF-8")[1])
+        # a made-up name, or one not installed: falls back to the country, else day first
+        self.assertEqual(self.detect(LANG="xx_US.UTF-8")[0], "mdy")
+        self.assertEqual(self.detect(LANG="garbage")[0], "dmy")
+        # looking it up leaves the program's own locale as it was
+        import locale
+        before = locale.setlocale(locale.LC_TIME)
+        self.detect(LANG="en_US.UTF-8")
+        self.assertEqual(locale.setlocale(locale.LC_TIME), before)
+
+    def test_month_first(self):
+        for text, want in [("12/25", "2026-12-25"), ("12/5", "2026-12-05"), ("1/2", "2027-01-02"),
+                           ("12/25/2026", "2026-12-25"), ("1/2/27", "2027-01-02"), ("12-25", "2026-12-25"),
+                           ("2026/12/25", "2026-12-25"), ("2026-12-25", "2026-12-25"), ("fri", "2026-12-04")]:
+            self.assertEqual(parse_date(text, THU, "mdy"), want, text)
+        with self.assertRaisesRegex(ValueError, "Can't read date '25/12'. Try 12/25"):
+            parse_date("25/12", THU, "mdy")
+        with self.assertRaisesRegex(ValueError, "Next one: 2/29/2028"):
+            parse_date("2/29", THU, "mdy")
+        with self.assertRaisesRegex(ValueError, "has passed"):  # nearest rule, month first: 11 Nov
+            plan_date("11/11", date(2026, 12, 13), order="mdy")
+
+    def test_day_first_unchanged(self):
+        self.assertEqual(parse_date("12/5", THU, "dmy"), "2027-05-12")
+        self.assertEqual(parse_date("5/12/2026", THU, "dmy"), "2026-12-05")
+        self.assertEqual(parse_date("2026/12/25", THU, "dmy"), "2026-12-25")  # 4-digit year first: clear anyway
+        self.assertEqual(parse_date("12/5", THU), parse_date("12/5", THU, "dmy"))  # the default
+        self.assertEqual(parse_date("12/5", THU, "bogus"), "2027-05-12")       # unknown order: day first
+
+    def test_year_first(self):
+        # Japan etc.: with a year it's y/m/d; without one, month/day
+        for text, want in [("2026/12/25", "2026-12-25"), ("26/12/25", "2026-12-25"), ("12/25", "2026-12-25"),
+                           ("12/5", "2026-12-05")]:
+            self.assertEqual(parse_date(text, THU, "ymd"), want, text)
+
+    def test_setting_overrides_region(self):
+        st = self.store
+        self.assertEqual(st.date_order, lockin_core.detect_date_order()[0])  # auto by default
+        st.set_date_order("mdy")
+        self.assertEqual(Store(st.path).date_order, "mdy")  # saved
+        st.set_date_order("dmy")
+        self.assertEqual(st.date_order, "dmy")
+        st.set_date_order("auto")
+        self.assertNotIn("date_order", st.settings)
+        with self.assertRaises(ValueError):
+            st.set_date_order("dym")
+        st.settings["date_order"] = "nonsense"  # hand-edited: ignored, region used
+        self.assertEqual(st.date_order, lockin_core.detect_date_order()[0])
+
 
 class UpcomingTests(Base):
     """Tasks scheduled for later days: the Upcoming list (l in the TUI, lockin upcoming, Coming up on Windows)."""

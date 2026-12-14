@@ -7,7 +7,9 @@ Pure standard library.
 from __future__ import annotations
 
 import calendar
+import functools
 import json
+import locale
 import os
 import sys
 import tempfile
@@ -66,15 +68,105 @@ def parse_time(text: str) -> str | None:
     return f"{hh:02d}:{mm:02d}"
 
 
-def parse_date(text: str, base: date | None = None) -> str:
-    """Accept 'today', 'tomorrow', 'YYYY-MM-DD', 'DD/MM', '+3' (days from now), weekday names."""
+# ---------- date order: is 5/12 the 5th of December or May 12th? ----------
+# dmy: day first (India, UK, most of the world), mdy: month first (US), ymd: year first (Japan, China, Korea...;
+# there a date without a year is written month first: 12/5 is 5 Dec). LockIN follows the computer's region
+# setting unless the "date_order" setting says otherwise. Shown dates always name the month ("Tue 15 Dec"),
+# so only what's typed depends on it.
+DATE_ORDERS = ("dmy", "mdy", "ymd")
+ORDER_NAMES = {"dmy": "day first", "mdy": "month first", "ymd": "year first"}
+# when the region's own format can't be looked up: countries that write the month first, or the year first
+_MDY_COUNTRIES = {"US", "PR", "PH", "FM", "MH", "PW", "BZ", "GU", "AS", "VI", "MP", "UM"}
+_YMD_COUNTRIES = {"CN", "JP", "KR", "KP", "TW", "HU", "LT", "MN", "IR", "BT"}
+
+
+def _order_of(pattern: str) -> str | None:
+    """'%m/%d/%Y' or 'M/d/yyyy' (Windows) -> 'mdy'. None if the pattern doesn't have all three."""
+    p = pattern.replace("%-", "%")
+    marks = {"d": ("%d", "%e"), "m": ("%m", "%b", "%B", "%h"), "y": ("%y", "%Y", "%C")} if "%" in p else \
+            {"d": ("d",), "m": ("M",), "y": ("y",)}
+    pos = {k: min((p.find(x) for x in xs if x in p), default=-1) for k, xs in marks.items()}
+    if min(pos.values()) < 0:
+        return None
+    order = "".join(sorted(pos, key=pos.get))
+    return order if order in DATE_ORDERS else None
+
+
+def _region_name() -> str:
+    """The POSIX locale whose dates apply: LC_ALL, else LC_TIME, else LANG ('en_US.UTF-8'), or ''."""
+    for var in ("LC_ALL", "LC_TIME", "LANG"):
+        if os.environ.get(var):
+            return os.environ[var]
+    return ""
+
+
+@functools.lru_cache(maxsize=None)
+def detect_date_order() -> tuple[str, str]:
+    """(order, where it came from) for this computer's region. Day first when there's no region at all."""
+    if sys.platform == "win32":
+        try:  # the short date format in Settings > Time & language > Region, e.g. 'dd-MM-yyyy' or 'M/d/yyyy'
+            import ctypes
+            buf = ctypes.create_unicode_buffer(100)
+            if ctypes.windll.kernel32.GetLocaleInfoEx(None, 0x1F, buf, 100):  # LOCALE_SSHORTDATE, user default
+                order = _order_of(buf.value)
+                if order:
+                    return order, f"your Windows region format, {buf.value}"
+        except Exception:  # noqa: BLE001
+            pass
+        return "dmy", "the default, as the Windows region format wasn't found"
+    name = _region_name()
+    base = name.split(".")[0].split("@")[0]
+    if base in ("", "C", "POSIX"):  # no region chosen: C's own format is US-style, but that says nothing about you
+        return "dmy", "the default, as no region is set"
+    fmt = None
+    try:  # the region's own date format, if that locale is installed
+        old = locale.setlocale(locale.LC_TIME)
+        try:
+            locale.setlocale(locale.LC_TIME, name)
+            fmt = locale.nl_langinfo(locale.D_FMT)
+        finally:
+            locale.setlocale(locale.LC_TIME, old)
+    except (locale.Error, AttributeError, ValueError):
+        pass
+    order = _order_of(fmt) if fmt else None
+    if order:
+        return order, f"your region, {name}"
+    country = base.split("_")[1].upper() if "_" in base else ""
+    order = "mdy" if country in _MDY_COUNTRIES else "ymd" if country in _YMD_COUNTRIES else "dmy"
+    return order, f"your region, {name}"
+
+
+def date_order(setting: str | None = None) -> str:
+    """The order to read typed dates in: the setting if it's one of DATE_ORDERS, else the region's."""
+    return setting if setting in DATE_ORDERS else detect_date_order()[0]
+
+
+def date_example(order: str, year: bool = False) -> str:
+    """25 Dec typed the way `order` reads it: '25/12', '12/25', or with the year '2026/12/25'."""
+    if year:
+        return {"dmy": "25/12/2026", "mdy": "12/25/2026", "ymd": "2026/12/25"}[order]
+    return "25/12" if order == "dmy" else "12/25"
+
+
+def _numeric(d: int, m: int, order: str, y: int | None = None) -> str:
+    if y is None:
+        return f"{d}/{m}" if order == "dmy" else f"{m}/{d}"
+    return {"dmy": f"{d}/{m}/{y}", "mdy": f"{m}/{d}/{y}", "ymd": f"{y}/{m}/{d}"}[order]
+
+
+def parse_date(text: str, base: date | None = None, order: str = "dmy") -> str:
+    """Accept 'today', 'tomorrow', 'YYYY-MM-DD', a day and month ('25/12', or '12/25' when `order` is month or
+    year first) with or without a year, '+3' (days from now) and weekday names. The apps pass the user's
+    order (Store.date_order); 'dmy' is only the default for code that doesn't say."""
+    if order not in DATE_ORDERS:
+        order = "dmy"
     try:
-        return _parse_date(text, base or date.today())
+        return _parse_date(text, base or date.today(), order)
     except OverflowError:  # '+99999999', or 'tomorrow' on a clock stuck at 9999-12-31: past the last date
         raise ValueError(f"'{text}' is too far ahead") from None
 
 
-def _parse_date(text: str, base: date) -> str:
+def _parse_date(text: str, base: date, order: str) -> str:
     t = text.strip().lower()
     if t in ("", "today", "t"):
         return base.isoformat()
@@ -93,24 +185,30 @@ def _parse_date(text: str, base: date) -> str:
     for sep in ("/", "-", "."):
         parts = t.split(sep)
         if len(parts) in (2, 3) and all(p.isdigit() for p in parts):
-            d, m = int(parts[0]), int(parts[1])
-            y = int(parts[2]) if len(parts) == 3 else base.year
+            n = [int(p) for p in parts]
+            if len(n) == 3 and len(parts[0]) == 4:  # '2026/12/25': a 4-digit year first is clear in any order
+                y, m, d = n
+            elif len(n) == 3:
+                y, m, d = (n[0], n[1], n[2]) if order == "ymd" else \
+                          (n[2], n[0], n[1]) if order == "mdy" else (n[2], n[1], n[0])
+            else:  # no year: month first unless the order is day first
+                (d, m), y = (n if order == "dmy" else n[::-1]), base.year
             if y < 100:
                 y += 2000
             try:
                 res = date(y, m, d)
             except ValueError:
                 if (d, m) == (29, 2) and 1 <= y <= 9999:
-                    leap = next((n for n in range(y + 1, y + 9) if calendar.isleap(n)), y + 4)
-                    raise ValueError(f"There's no 29 Feb in {y}. Next one: 29/2/{leap}") from None
+                    leap = next((k for k in range(y + 1, y + 9) if calendar.isleap(k)), y + 4)
+                    raise ValueError(f"There's no 29 Feb in {y}. Next one: {_numeric(29, 2, order, leap)}") from None
                 break
             if len(parts) == 2:
-                res = _nearest_day_month(d, m, base)
+                res = _nearest_day_month(d, m, base, order)
             return res.isoformat()
-    raise ValueError(f"Can't read date '{text}'. Try 2026-12-25, 25/12, tomorrow, +3 or fri")
+    raise ValueError(f"Can't read date '{text}'. Try {date_example(order)}, tomorrow or fri")
 
 
-def _nearest_day_month(d: int, m: int, base: date) -> date:
+def _nearest_day_month(d: int, m: int, base: date, order: str = "dmy") -> date:
     """The date a day/month typed without a year means: the nearest one, before or after `base`.
     On 13 Dec, '11/11' is last month's (32 days back beats 333 ahead), so plan_date says it has passed,
     while '1/1' is next January's (19 days ahead). If they're equally far, the coming one wins.
@@ -128,7 +226,7 @@ def _nearest_day_month(d: int, m: int, base: date) -> date:
     if ahead:
         return ahead
     leap = next((n for n in range(base.year + 1, base.year + 9) if calendar.isleap(n)), base.year + 4)
-    raise ValueError(f"There's no {d} {MONTHS[m - 1]} in {base.year + 1}. Add the year, e.g. {d}/{m}/{leap}")
+    raise ValueError(f"There's no {d} {MONTHS[m - 1]} in {base.year + 1}. Add the year, e.g. {_numeric(d, m, order, leap)}")
 
 
 def upcoming_heading(iso: str, today: date | None = None) -> tuple[str, str]:
@@ -163,7 +261,8 @@ def fmt_day(iso: str) -> str:
     return f"{d.day} {MONTHS[d.month - 1]} {d.year}"
 
 
-def plan_date(text: str, today: date | None = None, current: str | None = None, shown: str | None = None) -> str:
+def plan_date(text: str, today: date | None = None, current: str | None = None, shown: str | None = None,
+              order: str = "dmy") -> str:
     """Read the date typed for a task (or a one-date routine) and check it's one you can still plan for.
 
     A date that has passed is refused: that day is over, so a task can't belong to it (it would just show up
@@ -176,7 +275,7 @@ def plan_date(text: str, today: date | None = None, current: str | None = None, 
     today = today or date.today()
     if current is not None and shown is not None and text.strip().lower() == shown.strip().lower():
         return current
-    iso = parse_date(text, today)
+    iso = parse_date(text, today, order)
     if iso == current:
         return iso
     if iso < today.isoformat():
@@ -735,6 +834,22 @@ class Store:
             gone = {t.id for t in self.tasks if t.routine_id == routine_id and not t.done}
             self._dropped.update(dict.fromkeys(gone, "routine deleted"))  # recorded with the deletion
             self.tasks = [t for t in self.tasks if t.id not in gone]
+        self.save()
+
+    @property
+    def date_order(self) -> str:
+        """How typed dates are read: the "date_order" setting (dmy, mdy, ymd), or by default ("auto") the
+        computer's region. See detect_date_order."""
+        return date_order(self.settings.get("date_order"))
+
+    def set_date_order(self, order: str) -> None:
+        if order not in DATE_ORDERS + ("auto",):
+            raise ValueError(f"Date order must be auto, dmy, mdy or ymd, not '{order}'")
+        self.reload_if_changed()
+        if order == "auto":
+            self.settings.pop("date_order", None)
+        else:
+            self.settings["date_order"] = order
         self.save()
 
     def set_sort(self, mode: str) -> None:
