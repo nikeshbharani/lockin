@@ -442,6 +442,7 @@ class App:
         self.confirm: tuple[str, callable] | None = None
         self.history = History(store)
         self.view = "today"          # on the Today tab: "today", "history" (h) or "upcoming" (l), in the list area
+        self.back_tab = 0            # the tab History/Upcoming was opened from: closing it goes back there
         self.hist_sel = 0            # History: selected task
         self.hist_scroll = 0         # History: first visible line
         self.up_sel = 0              # Upcoming: selected task
@@ -500,7 +501,9 @@ class App:
         x = 1
         for i, name in enumerate(self.TABS):
             label = f" {name} "
-            put(s, 2, x, label, (curses.A_REVERSE | curses.A_BOLD | cp(Colors.ACCENT)) if i == self.tab else cp(Colors.DIM))
+            # History and Upcoming belong to neither tab: no tab is highlighted while one is open
+            current = i == self.tab and self.view == "today"
+            put(s, 2, x, label, (curses.A_REVERSE | curses.A_BOLD | cp(Colors.ACCENT)) if current else cp(Colors.DIM))
             x += len(label) + 1
         room = W - 2 - (x + 2)  # right of the tabs
         fitting = lambda *texts: next((t for t in texts if len(t) <= room), "")  # longest first
@@ -544,12 +547,13 @@ class App:
     HINTS = {
         "today": ["a add", "␣ done", "e edit", "d delete", "u/r undo/redo", "s sort", "h history",
                   "l upcoming", "Tab routines", "q quit"],
-        "routines": ["a add", "e edit", "␣ on/off", "d delete", "u/r undo/redo", "Tab today", "q quit"],
+        "routines": ["a add", "e edit", "␣ on/off", "d delete", "u/r undo/redo", "h history", "l upcoming",
+                     "Tab today", "q quit"],
         "history": ["↑↓ scroll", "␣ reopen task", "u/r undo/redo", "h/Esc back", "q quit"],
         "upcoming": ["↑↓ move", "a add", "e edit", "d delete", "u/r undo/redo", "l/Esc back", "q quit"],
     }
-    DROP = ["e edit", "s sort", "a add", "Tab routines", "Tab today", "u/r undo/redo", "l upcoming", "h history",
-            "d delete"]
+    DROP = ["↑↓ move", "↑↓ scroll", "e edit", "s sort", "Tab routines", "Tab today", "u/r undo/redo",
+            "l upcoming", "h history", "a add", "d delete"]
 
     def key_hints(self, width: int) -> str:
         hints = list(self.HINTS[self.view if self.tab == 0 else "routines"])
@@ -652,17 +656,24 @@ class App:
             put(self.scr, y, x_routine, "⟳", quiet)
 
     def open_view(self, view: str) -> None:
+        if self.view == "today":  # (switching between History and Upcoming keeps where you came from)
+            self.back_tab = self.tab
+        self.tab = 0
         self.view = view
         if view == "history":
             self.hist_sel, self.hist_scroll = 0, 0
         elif view == "upcoming":
             self.up_sel, self.up_scroll = 0, 0
 
+    def close_view(self) -> None:
+        """Leave History/Upcoming for the tab it was opened from."""
+        self.view, self.tab, self.back_tab = "today", self.back_tab, 0
+
     def upcoming_key(self, ch) -> None:
         tasks = self.upcoming_tasks()
         cur = tasks[max(0, min(self.up_sel, len(tasks) - 1))] if tasks else None
         if ch in ("l", "\x1b"):
-            self.view = "today"
+            self.close_view()
         elif ch == "h":
             self.open_view("history")
         elif ch in (curses.KEY_DOWN, "j"):
@@ -721,7 +732,7 @@ class App:
     def history_key(self, ch) -> None:
         tasks = self.history_tasks()
         if ch in ("h", "\x1b"):
-            self.view = "today"
+            self.close_view()
         elif ch == "l":
             self.open_view("upcoming")
         elif ch in (curses.KEY_DOWN, "j"):
@@ -909,14 +920,14 @@ class App:
         # show what changed: go to its tab and select it if it's there
         self.tab = 1 if any(kind == "routines" for kind, *_ in change.items) else 0
         if self.tab == 1:
-            self.view = "today"
+            self.view, self.back_tab = "today", 0
         ids = {id_ for _, id_, *_ in change.items}
         later = [i for i, t in enumerate(self.upcoming_tasks()) if t.id in ids]
         if self.tab == 0 and later:  # a task for a later day: show it in Upcoming
             self.view, self.up_sel = "upcoming", later[0]
             return
         if self.tab == 0 and self.view == "upcoming" and any(it.id in ids for it in self.items()):
-            self.view = "today"  # it's on Today now (e.g. undoing a date change)
+            self.view, self.back_tab = "today", 0  # it's on Today now (e.g. undoing a date change)
         for i, it in enumerate(self.items()):
             if it.id in ids:
                 self.sel[self.tab] = i
@@ -936,8 +947,10 @@ class App:
             (self.history_key if self.view == "history" else self.upcoming_key)(ch)
             return True
         if ch in ("\t", curses.KEY_BTAB, "1", "2", "t"):
-            self.tab = {"1": 0, "t": 0, "2": 1}.get(ch, 1 - self.tab)
-            self.view = "today"
+            # From History/Upcoming, Tab switches from the tab it was opened from (Esc goes back to that one)
+            here = self.back_tab if self.view != "today" else self.tab
+            self.tab = {"1": 0, "t": 0, "2": 1}.get(ch, 1 - here)
+            self.view, self.back_tab = "today", 0
         elif ch in (curses.KEY_DOWN, "j"):
             self.sel[self.tab] = min(len(items) - 1, self.sel[self.tab] + 1)
         elif ch in (curses.KEY_UP, "k"):
@@ -948,10 +961,8 @@ class App:
             self.sel[self.tab] = len(items) - 1
         elif ch in ("a", "n", "+"):
             self.add()
-        elif ch == "h" and self.tab == 0:
-            self.open_view("history")
-        elif ch == "l" and self.tab == 0:
-            self.open_view("upcoming")
+        elif ch in ("h", "l"):  # from Routines too: History and Upcoming show on the Today tab
+            self.open_view("history" if ch == "h" else "upcoming")
         elif ch in ("s",) and self.tab == 0:
             self.store.set_sort("time" if self.sort == "priority" else "priority")
             self.msg = f"Sorted by {self.sort}"

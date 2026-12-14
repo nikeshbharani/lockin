@@ -53,8 +53,8 @@ third, ticked and struck through.
 | `Enter` or `e` | edit | edit |
 | `d` | delete | delete (asks first) |
 | `u` / `r` | undo / redo | undo / redo |
-| `h` | history: last 30 days | |
-| `l` | upcoming: tasks for later days | |
+| `h` | history: last 30 days | the same (`Esc` comes back here) |
+| `l` | upcoming: tasks for later days | the same (`Esc` comes back here) |
 | `s` | switch sort: priority ↔ time | |
 | `p` | cycle priority | |
 | `Tab` | switch tab | switch tab |
