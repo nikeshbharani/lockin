@@ -5,6 +5,8 @@
   lockin ls                   print today's tasks
   lockin add "Title" [-p high|med|low] [-t 7:30] [-d tomorrow] [-r]
   lockin done N               tick task number N from `lockin ls`
+  lockin upcoming             print tasks scheduled for later days
+  lockin history              print the last 30 days
   lockin routines             list routines
   lockin routine "Title" [--daily|--weekdays|--weekends|--days mon,wed|--on DATE] [-t 7:00] [-p high]
   lockin notify               send due reminders (run by the systemd timer)
@@ -33,7 +35,8 @@ for p in (HERE, HERE.parent / "shared"):
         break
 
 from lockin_core import (DAY_NAMES, PRIORITIES, REPEAT_LABELS, REPEATS, DayEntry, DayRecord, History,  # noqa: E402
-                         Routine, Store, Task, fmt_stamp, parse_time, plan_date, reminder_text)
+                         Routine, Store, Task, fmt_stamp, parse_time, plan_date, reminder_text,
+                         upcoming_heading)
 
 PRI_SHORT = {1: "!!!", 2: "!! ", 3: "!  "}
 PRI_ARG = {"high": 1, "h": 1, "1": 1, "medium": 2, "med": 2, "m": 2, "2": 2, "low": 3, "l": 3, "3": 3}
@@ -435,9 +438,11 @@ class App:
         self.msg = ""
         self.confirm: tuple[str, callable] | None = None
         self.history = History(store)
-        self.done_view = False       # the History list, shown in place of Today's tasks (h)
-        self.hist_sel = 0            # selected task in it
-        self.hist_scroll = 0         # its first visible line
+        self.view = "today"          # on the Today tab: "today", "history" (h) or "upcoming" (l), in the list area
+        self.hist_sel = 0            # History: selected task
+        self.hist_scroll = 0         # History: first visible line
+        self.up_sel = 0              # Upcoming: selected task
+        self.up_scroll = 0           # Upcoming: first visible line
         self.day = date.today()
         self._reminders: bool | None = None
         self._reminders_checked = 0.0
@@ -494,18 +499,42 @@ class App:
             label = f" {name} "
             put(s, 2, x, label, (curses.A_REVERSE | curses.A_BOLD | cp(Colors.ACCENT)) if i == self.tab else cp(Colors.DIM))
             x += len(label) + 1
-        if self.tab == 0 and self.done_view:
-            info = "History · last 30 days  (h)"
-            put(s, 2, max(x + 2, W - len(info) - 2), info, cp(Colors.ACCENT) | curses.A_BOLD)
+        room = W - 2 - (x + 2)  # right of the tabs
+        fitting = lambda *texts: next((t for t in texts if len(t) <= room), "")  # longest first
+        if self.tab == 0 and self.view == "history":
+            info = fitting("History · last 30 days  (h)", "History  (h)", "History")
+            put(s, 2, W - len(info) - 2, info, cp(Colors.ACCENT) | curses.A_BOLD)
+        elif self.tab == 0 and self.view == "upcoming":
+            info = fitting("Upcoming · scheduled for later  (l)", "Upcoming  (l)", "Upcoming")
+            put(s, 2, W - len(info) - 2, info, cp(Colors.ACCENT) | curses.A_BOLD)
         elif self.tab == 0:
-            info = f"Sort: {'Priority' if self.sort == 'priority' else 'Time'}  (s)"
-            put(s, 2, max(x + 2, W - len(info) - 2), info, cp(Colors.DIM))
+            n = len(self.store.upcoming_tasks(today))
+            pri = self.sort == "priority"
+            sort_texts = (f"Sort: {'Priority' if pri else 'Time'}  (s)", f"{'Priority' if pri else 'Time'} (s)")
+            later_texts = (f"{n} coming up  (l)", f"{n} later (l)") if n else ("",)
+            # both if they fit (shortening the sort label first), else just the count of what's coming up
+            info, later = "", ""
+            for later_t in later_texts:
+                for sort_t in sort_texts:
+                    if len(sort_t) + (4 + len(later_t) if later_t else 0) <= room:
+                        info, later = sort_t, later_t
+                        break
+                if info:
+                    break
+            if not info:
+                later = fitting(*later_texts)
+            if info:
+                put(s, 2, W - len(info) - 2, info, cp(Colors.DIM))
+            if later:
+                put(s, 2, W - len(info) - 2 - (4 if info else 0) - len(later), later, cp(Colors.ACCENT))
         put(s, 3, 1, "─" * (W - 2), cp(Colors.DIM))
         items = self.items()
         top, bottom = 4, H - 2
         sel = self.sel[self.tab] = max(0, min(self.sel[self.tab], len(items) - 1))
-        if self.tab == 0 and self.done_view:
+        if self.tab == 0 and self.view == "history":
             self.draw_history(top, bottom, W, today)
+        elif self.tab == 0 and self.view == "upcoming":
+            self.draw_upcoming(top, bottom, W, today)
         elif self.tab == 0:
             self.draw_today(items, sel, top, bottom, W, today)
         else:
@@ -526,15 +555,16 @@ class App:
     # Footer hints, most useful first: the ones at the end of `drop` go first when the terminal is narrow.
     HINTS = {
         "today": ["a add", "␣ done", "e edit", "d delete", "u/r undo/redo", "s sort", "h history",
-                  "Tab routines", "q quit"],
+                  "l upcoming", "Tab routines", "q quit"],
         "routines": ["a add", "e edit", "␣ on/off", "d delete", "u/r undo/redo", "Tab today", "q quit"],
         "history": ["↑↓ scroll", "␣ reopen task", "u/r undo/redo", "h/Esc back", "q quit"],
+        "upcoming": ["↑↓ move", "a add", "e edit", "d delete", "u/r undo/redo", "l/Esc back", "q quit"],
     }
-    DROP = ["e edit", "s sort", "Tab routines", "Tab today", "u/r undo/redo", "h history", "d delete"]
+    DROP = ["e edit", "s sort", "a add", "Tab routines", "Tab today", "u/r undo/redo", "l upcoming", "h history",
+            "d delete"]
 
     def key_hints(self, width: int) -> str:
-        hints = list(self.HINTS["history" if self.tab == 0 and self.done_view else
-                                ("today" if self.tab == 0 else "routines")])
+        hints = list(self.HINTS[self.view if self.tab == 0 else "routines"])
         for h in self.DROP:
             if len("  ".join(hints)) <= width:
                 break
@@ -557,38 +587,121 @@ class App:
         return [ln[1] for ln in self.history_lines(date.today()) if ln[0] == "task"]
 
     def draw_history(self, top, bottom, W, today) -> None:
-        lines = self.history_lines(today)
+        self.hist_sel, self.hist_scroll = self.draw_days(
+            self.history_lines(today), self.hist_sel, self.hist_scroll, top, bottom, W, self.draw_done_task,
+            "Nothing here yet: finished tasks will show up by day.")
+
+    def draw_days(self, lines, sel, scroll, top, bottom, W, draw_row, empty) -> tuple[int, int]:
+        """A list of ("summary", text), ("gap",), ("day", name, right-hand text) and ("task", item) lines,
+        scrolled so the selected task (sel counts tasks only) stays on screen. Returns (sel, scroll) clamped."""
         rows = bottom - top
         tasks = [i for i, ln in enumerate(lines) if ln[0] == "task"]
         if rows <= 0:
-            return
+            return sel, scroll
         if not tasks:
-            empty = "Nothing here yet: finished tasks will show up by day."
             put(self.scr, top + min(1, rows - 1), max(1, (W - vlen(empty)) // 2), empty, cp(Colors.DIM))
-            return
-        self.hist_sel = max(0, min(self.hist_sel, len(tasks) - 1))
-        at = tasks[self.hist_sel]
+            return 0, 0
+        sel = max(0, min(sel, len(tasks) - 1))
+        at = tasks[sel]
         # keep the selection on screen; scrolling up to a day's first task brings its date line along
         first = at - 1 if lines[at - 1][0] == "day" else at
-        first = 0 if self.hist_sel == 0 else first
-        if first < self.hist_scroll:
-            self.hist_scroll = first
-        elif at >= self.hist_scroll + rows:
-            self.hist_scroll = at - rows + 1
-        self.hist_scroll = max(0, min(self.hist_scroll, len(lines) - rows))
-        for i, ln in enumerate(lines[self.hist_scroll:self.hist_scroll + rows]):
+        first = 0 if sel == 0 else first
+        if first < scroll:
+            scroll = first
+        elif at >= scroll + rows:
+            scroll = at - rows + 1
+        scroll = max(0, min(scroll, len(lines) - rows))
+        for i, ln in enumerate(lines[scroll:scroll + rows]):
             y = top + i
             if ln[0] == "summary":
-                put(self.scr, y, 2, ln[1], cp(Colors.DIM))
+                put(self.scr, y, 2, fit(ln[1], W - 6), cp(Colors.DIM))
             elif ln[0] == "day":
                 put(self.scr, y, 2, ln[1], cp(Colors.ACCENT) | curses.A_BOLD)
-                put(self.scr, y, max(2 + len(ln[1]) + 2, W - 4 - len(ln[2])), ln[2], cp(Colors.DIM))  # clear of the arrows
+                if ln[2]:
+                    put(self.scr, y, max(2 + len(ln[1]) + 2, W - 4 - len(ln[2])), ln[2], cp(Colors.DIM))  # clear of the arrows
             elif ln[0] == "task":
-                self.draw_done_task(y, ln[1], self.hist_scroll + i == at, W)
-        if self.hist_scroll > 0:
+                draw_row(y, ln[1], scroll + i == at, W)
+        if scroll > 0:
             put(self.scr, top, W - 3, "▲", cp(Colors.DIM))
-        if self.hist_scroll + rows < len(lines):
+        if scroll + rows < len(lines):
             put(self.scr, bottom - 1, W - 3, "▼", cp(Colors.DIM))
+        return sel, scroll
+
+    # ---- Upcoming (l): tasks scheduled for later days ----
+    def upcoming_lines(self, today: date) -> list[tuple]:
+        days = self.store.upcoming(today)
+        n = sum(len(ts) for _, ts in days)
+        lines: list[tuple] = [("summary", f"{n} task{'s' * (n != 1)} scheduled · each joins Today on its day")]
+        for iso, ts in days:
+            lines += [("gap",), ("day", *upcoming_heading(iso, today))]
+            lines += [("task", t) for t in ts]
+        return lines
+
+    def upcoming_tasks(self) -> list[Task]:
+        return self.store.upcoming_tasks()
+
+    def draw_upcoming(self, top, bottom, W, today) -> None:
+        self.up_sel, self.up_scroll = self.draw_days(
+            self.upcoming_lines(today), self.up_sel, self.up_scroll, top, bottom, W, self.draw_later_task,
+            "Nothing scheduled. Give a task a later date (e.g. tomorrow) and it waits here.")
+
+    def draw_later_task(self, y, t: Task, selected: bool, W) -> None:
+        """An Upcoming row: like a Today row, with a dim box (it can't be ticked before its day)."""
+        sel_pair = cp(Colors.SEL) if selected else 0
+        quiet = sel_pair if selected else cp(Colors.DIM)
+        if selected:
+            put(self.scr, y, 0, " " * W, sel_pair)
+        put(self.scr, y, 4, "[✓]" if t.done else "[ ]", quiet)
+        put(self.scr, y, 8, PRI_SHORT[t.priority], (sel_pair if selected else cp(PRI_COLOR[t.priority])) | curses.A_BOLD)
+        x_time = W - 2 - 5 - 2  # leave room for the scroll arrows
+        x_remind, x_routine = x_time - 2, x_time - 4
+        put(self.scr, y, 12, fit(t.title, max(4, x_routine - 1 - 12)), sel_pair)
+        if t.time:
+            put(self.scr, y, x_time, t.time, quiet)
+        if t.remind and t.time and not t.done:
+            put(self.scr, y, x_remind, "◷", quiet)
+        if t.routine_id:
+            put(self.scr, y, x_routine, "⟳", quiet)
+
+    def open_view(self, view: str) -> None:
+        self.view = view
+        if view == "history":
+            self.hist_sel, self.hist_scroll = 0, 0
+        elif view == "upcoming":
+            self.up_sel, self.up_scroll = 0, 0
+
+    def upcoming_key(self, ch) -> None:
+        tasks = self.upcoming_tasks()
+        cur = tasks[max(0, min(self.up_sel, len(tasks) - 1))] if tasks else None
+        if ch in ("l", "\x1b"):
+            self.view = "today"
+        elif ch == "h":
+            self.open_view("history")
+        elif ch in (curses.KEY_DOWN, "j"):
+            self.up_sel = min(len(tasks) - 1, self.up_sel + 1)
+        elif ch in (curses.KEY_UP, "k"):
+            self.up_sel = max(0, self.up_sel - 1)
+        elif ch in (curses.KEY_HOME, "g"):
+            self.up_sel = 0
+        elif ch in (curses.KEY_END, "G"):
+            self.up_sel = len(tasks) - 1
+        elif ch in (curses.KEY_NPAGE, curses.KEY_PPAGE):
+            step = max(1, self.scr.getmaxyx()[0] - 8)
+            self.up_sel += step if ch == curses.KEY_NPAGE else -step
+        elif ch in ("a", "n", "+"):
+            self.add()
+        elif cur is None:
+            pass
+        elif ch in ("e", "\n", "\r", curses.KEY_ENTER):
+            self.edit(cur)
+        elif ch in ("d", curses.KEY_DC):
+            self.do(f"delete “{cur.title}”", lambda: self.store.delete_task(cur.id))
+            self.msg = f"Deleted “{cur.title}”  (u to undo)"
+        elif ch == "p":
+            self.do(f"priority of “{cur.title}”",
+                    lambda: self.store.update_task(cur.id, priority=cur.priority % 3 + 1))
+        elif ch in (" ", "x"):
+            self.msg = f"Not due yet: it joins Today on {upcoming_heading(cur.date)[0].split(' · ')[-1]}"
 
     def draw_done_task(self, y, e: DayEntry, selected: bool, W) -> None:
         """A History row. Done: green tick, no strikethrough (every row would be struck). Not done: dimmed,
@@ -620,7 +733,9 @@ class App:
     def history_key(self, ch) -> None:
         tasks = self.history_tasks()
         if ch in ("h", "\x1b"):
-            self.done_view = False
+            self.view = "today"
+        elif ch == "l":
+            self.open_view("upcoming")
         elif ch in (curses.KEY_DOWN, "j"):
             self.hist_sel = min(len(tasks) - 1, self.hist_sel + 1)
         elif ch in (curses.KEY_UP, "k"):
@@ -744,7 +859,11 @@ class App:
             res = task_form(None).run(self.scr, validate_task)
             if res:
                 self.do(f"add “{res['title']}”", lambda: self.store.add_task(**res))
-                self.msg = f"Added “{res['title']}”" + ("" if res["date"] == date.today().isoformat() else f" for {res['date']}")
+                if res["date"] > date.today().isoformat():
+                    when = upcoming_heading(res["date"])[0].split(" · ")[-1]
+                    self.msg = f"Added “{res['title']}” for {when}" + ("" if self.view == "upcoming" else "  (l to see)")
+                else:
+                    self.msg = f"Added “{res['title']}”"
         else:
             res = routine_form(None).run(self.scr, validate_routine)
             if res:
@@ -760,7 +879,13 @@ class App:
             res = task_form(item, shown).run(self.scr, lambda v: validate_task(v, item, shown))
             if res:
                 self.do(f"edit “{res['title']}”", lambda: self.store.update_task(item.id, **res))
-                self.msg = "Task updated"
+                today = date.today().isoformat()
+                if self.view == "upcoming" and res["date"] <= today:
+                    self.msg = "Task updated: it's on Today now"
+                elif self.view != "upcoming" and res["date"] > today:
+                    self.msg = f"Task updated: moved to {upcoming_heading(res['date'])[0].split(' · ')[-1]}  (l to see)"
+                else:
+                    self.msg = "Task updated"
         else:
             res = routine_form(item).run(self.scr, lambda v: validate_routine(v, item))
             if res:
@@ -792,8 +917,14 @@ class App:
         # show what changed: go to its tab and select it if it's there
         self.tab = 1 if any(kind == "routines" for kind, *_ in change.items) else 0
         if self.tab == 1:
-            self.done_view = False
+            self.view = "today"
         ids = {id_ for _, id_, *_ in change.items}
+        later = [i for i, t in enumerate(self.upcoming_tasks()) if t.id in ids]
+        if self.tab == 0 and later:  # a task for a later day: show it in Upcoming
+            self.view, self.up_sel = "upcoming", later[0]
+            return
+        if self.tab == 0 and self.view == "upcoming" and any(it.id in ids for it in self.items()):
+            self.view = "today"  # it's on Today now (e.g. undoing a date change)
         for i, it in enumerate(self.items()):
             if it.id in ids:
                 self.sel[self.tab] = i
@@ -809,12 +940,12 @@ class App:
         self.msg = ""
         if ch in ("q", "Q"):
             return False
-        if self.tab == 0 and self.done_view and ch not in ("\t", curses.KEY_BTAB, "1", "2", "t", "u", "r"):
-            self.history_key(ch)
+        if self.tab == 0 and self.view != "today" and ch not in ("\t", curses.KEY_BTAB, "1", "2", "t", "u", "r"):
+            (self.history_key if self.view == "history" else self.upcoming_key)(ch)
             return True
         if ch in ("\t", curses.KEY_BTAB, "1", "2", "t"):
             self.tab = {"1": 0, "t": 0, "2": 1}.get(ch, 1 - self.tab)
-            self.done_view = False
+            self.view = "today"
         elif ch in (curses.KEY_DOWN, "j"):
             self.sel[self.tab] = min(len(items) - 1, self.sel[self.tab] + 1)
         elif ch in (curses.KEY_UP, "k"):
@@ -826,7 +957,9 @@ class App:
         elif ch in ("a", "n", "+"):
             self.add()
         elif ch == "h" and self.tab == 0:
-            self.done_view, self.hist_sel, self.hist_scroll = True, 0, 0
+            self.open_view("history")
+        elif ch == "l" and self.tab == 0:
+            self.open_view("upcoming")
         elif ch in ("s",) and self.tab == 0:
             self.store.set_sort("time" if self.sort == "priority" else "priority")
             self.msg = f"Sorted by {self.sort}"
@@ -935,6 +1068,27 @@ def print_today(store: Store) -> None:
             extra.append(c("31", "overdue"))
         title = c("2", t.title) if t.done else t.title
         print(f"{i:>3}. {box} {c(pc[t.priority], PRI_SHORT[t.priority])} {title}  {c('2', ' '.join(extra))}")
+    n = len(store.upcoming_tasks(today))
+    if n:
+        print(c("2", f"  {n} coming up on later days: lockin upcoming"))
+
+
+def print_upcoming(store: Store) -> None:
+    today = date.today()
+    days = store.upcoming(today)
+    tty = sys.stdout.isatty()
+    c = (lambda code, s: f"\033[{code}m{s}\033[0m") if tty else (lambda code, s: s)
+    print(c("1;35", "LockIN") + " · upcoming")
+    if not days:
+        print(c("2", "  Nothing scheduled. Add one with: lockin add \"Title\" -d tomorrow"))
+    pc = {1: "1;31", 2: "1;33", 3: "1;36"}
+    for iso, tasks in days:
+        name, how = upcoming_heading(iso, today)
+        print("\n" + c("1;35", name) + (c("2", f"  {how}") if how else ""))
+        for t in tasks:
+            extra = " ".join(x for x in (t.time, "◷" if t.remind and t.time else None, "⟳" if t.routine_id else None) if x)
+            box = c("32", "[✓]") if t.done else "[ ]"
+            print(f"  {box} {c(pc[t.priority], PRI_SHORT[t.priority])} {t.title}  {c('2', extra)}".rstrip())
 
 
 def day_label(d: date, today: date) -> str:
@@ -1112,6 +1266,7 @@ def main(argv=None) -> None:
     d = sub.add_parser("done", help="tick (or untick) task N from `lockin ls`")
     d.add_argument("n", type=int)
     sub.add_parser("history", help="print what you finished in the last 30 days")
+    sub.add_parser("upcoming", help="print tasks scheduled for later days")
     sub.add_parser("routines", help="list routines")
     r = sub.add_parser("routine", help="add a routine")
     r.add_argument("title", nargs="+")
@@ -1149,7 +1304,8 @@ def main(argv=None) -> None:
             tm = parse_time(args.time) if args.time else None
             t = store.add_task(" ".join(args.title), priority=PRI_ARG[args.priority], time=tm,
                                date=plan_date(args.date), remind=args.remind and bool(tm))
-            print(f"Added: {t.title} ({t.date}{' ' + t.time if t.time else ''})")
+            when = "today" if t.date == date.today().isoformat() else upcoming_heading(t.date)[0].split(" · ")[-1]
+            print(f"Added: {t.title} ({when}{' ' + t.time if t.time else ''})")
         elif args.cmd == "done":
             store.refresh_day()
             tasks = store.today_tasks()
@@ -1161,6 +1317,9 @@ def main(argv=None) -> None:
             print(f"{'Not done' if was_done else 'Done'}: {t.title}")
         elif args.cmd == "history":
             print_history(store)
+        elif args.cmd == "upcoming":
+            store.refresh_day()
+            print_upcoming(store)
         elif args.cmd == "routines":
             if not store.routines:
                 print("No routines yet. Example: lockin routine \"One LeetCode problem\" --daily -t 7:00")

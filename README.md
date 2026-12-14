@@ -29,6 +29,7 @@ Its tables and every field are described in [docs/history-db.md](docs/history-db
 - Finished tasks sink to the bottom. Priority sort: High → Medium → Low, then by time.
   Time sort: earliest first, untimed tasks after.
 - Editing a routine also updates today's copy if you haven't finished it yet.
+- A task given a later date waits in **Upcoming** and joins the board on its day.
 
 ---
 
@@ -53,6 +54,7 @@ third, ticked and struck through.
 | `d` | delete | delete (asks first) |
 | `u` / `r` | undo / redo | undo / redo |
 | `h` | history: last 30 days | |
+| `l` | upcoming: tasks for later days | |
 | `s` | switch sort: priority ↔ time | |
 | `p` | cycle priority | |
 | `Tab` | switch tab | switch tab |
@@ -65,6 +67,13 @@ finished each day (`[✓]`), what you missed (`[✗]`, a routine's task left und
 off) are filled in from your routines and marked *estimated*. It reads the history log, so it only knows
 misses from the day the log started; before that it shows how many were done. `Space` on a finished task reopens it
 (it asks first): it goes back on Today, unticked. `h` or `Esc` goes back to Today. `lockin history` prints the same in the shell.
+
+**Upcoming** (`l` on the Today tab) is the other way: tasks you've given a later date, grouped by day, soonest
+first ("Tomorrow · Tue 15 Dec", "Fri 18 Dec  in 4 days", "Tue 1 Jun 2027  in 6 months"). The year shows
+whenever it isn't this year's, so a date read differently than you meant stands out. `e`/`Enter` edits
+(give it today's date to bring it onto Today now), `d` deletes, `p` cycles priority, `a` adds, `u`/`r`
+undo and redo; a task can't be ticked before its day. `l` or `Esc` goes back. When something is scheduled,
+Today's top line says how many ("3 coming up (l)"). `lockin upcoming` prints the same in the shell.
 
 Undo goes back over your last 5 changes (adds, edits, deletes, ticks, pauses), until you quit or the day ends.
 
@@ -89,6 +98,7 @@ lockin routine "Dentist" --on 2026-12-18 -t 14:00
 lockin routines
 lockin export > history.json                          # the history log as JSON (--csv FOLDER for CSV files)
 lockin history                                        # what you finished in the last 30 days
+lockin upcoming                                       # tasks scheduled for later days
 ```
 
 **Reminders** are on as soon as you install. `install.sh` sets up a systemd user timer that runs
@@ -124,6 +134,8 @@ Data: `~/.local/share/lockin/data.json` and the history log `lockin_history.db` 
 - Type in the box at the top and press **Enter** to add a task for today. Click **+** for priority,
   time, date and reminder.
 - Click a circle to finish a task, click a task to edit it, right-click for quick actions.
+- **Coming up (N)** under Today's tasks opens the tasks scheduled for later days, by day. Click one to
+  edit or delete it; it joins Today on its day.
 - **Routines** tab: add and edit routines. The **On/Paused** pill pauses one.
 - **Widget** (top right): a small, always-on-top, draggable panel with today's open tasks that you can
   tick off. Closing the main window switches to the widget so reminders keep working.

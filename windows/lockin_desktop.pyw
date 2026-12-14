@@ -21,7 +21,7 @@ for p in (HERE, HERE.parent / "shared"):
         break
 
 from lockin_core import (DAY_NAMES, PRIORITIES, REPEAT_LABELS, Routine, Store,  # noqa: E402
-                         Task, parse_time, plan_date, reminder_text)
+                         Task, parse_time, plan_date, reminder_text, upcoming_heading)
 
 IS_WIN = sys.platform.startswith("win")
 
@@ -331,6 +331,7 @@ class App:
         self.root.minsize(380, 480)
         self._set_icon()
         self.tab = "today"
+        self.show_later = False  # the "Coming up" section under Today's tasks is open
         self.widget: Widget | None = None
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
 
@@ -492,20 +493,50 @@ class App:
             self.widget.render()
 
     def render_today(self, tasks, today):
+        later = self.store.upcoming(today)
         if not tasks:
-            box = tk.Frame(self.list.inner, bg=BG, pady=60)
+            box = tk.Frame(self.list.inner, bg=BG, pady=60 if not later else 30)
             box.pack(fill="x")
             label(box, "Nothing on today", 13, "bold", fg=MUTED).pack()
             label(box, "Type above and press Enter, or set up a routine.", 10, fg=MUTED).pack(pady=4)
-            return
         for t in tasks:
             self.task_row(t, today)
+        if later:
+            self.render_later(later, today)
 
-    def task_row(self, t: Task, today):
+    def render_later(self, days, today):
+        """Tasks scheduled for later days, under Today's: a "Coming up (N)" line that opens a list by day."""
+        n = sum(len(ts) for _, ts in days)
+        head = label(self.list.inner, f"{'▾' if self.show_later else '▸'}  Coming up ({n})", 10, "bold",
+                     fg=ACCENT, anchor="w", bg=BG, cursor="hand2")
+        head.pack(fill="x", pady=(14, 2))
+        head.bind("<Button-1>", lambda e: self.toggle_later())
+        if not self.show_later:
+            return
+        for iso, ts in days:
+            name, how = upcoming_heading(iso, today)
+            day = tk.Frame(self.list.inner, bg=BG)
+            day.pack(fill="x", pady=(8, 0))
+            label(day, name, 9, "bold", fg=TEXT, bg=BG).pack(side="left")
+            if how:
+                label(day, how, 9, fg=MUTED, bg=BG).pack(side="right")
+            for t in ts:
+                self.task_row(t, today, later=True)
+
+    def toggle_later(self):
+        self.show_later = not self.show_later
+        self.render()
+
+    def task_row(self, t: Task, today, later=False):
+        """A task on Today, or (later=True) one scheduled for a later day: it can't be ticked before then."""
         row = tk.Frame(self.list.inner, bg=SURF, cursor="hand2")
         row.pack(fill="x", pady=3)
         tk.Frame(row, bg=PRI_COL[t.priority] if not t.done else BORDER, width=4).pack(side="left", fill="y")
-        circle = check_circle(row, t.done, PRI_COL[t.priority], lambda: self.toggle(t))
+        if later:
+            circle = check_circle(row, t.done, BORDER, lambda: None)
+            circle.config(cursor="arrow")
+        else:
+            circle = check_circle(row, t.done, PRI_COL[t.priority], lambda: self.toggle(t))
         circle.pack(side="left", padx=(10, 8), pady=10)
         body = tk.Frame(row, bg=SURF)
         body.pack(side="left", fill="x", expand=True, pady=8)
@@ -542,11 +573,12 @@ class App:
             w.bind("<Enter>", lambda e: hover(True))
             w.bind("<Leave>", lambda e: hover(False))
             w.bind("<Button-1>", lambda e, t=t: Editor(self, "task", t))
-            w.bind("<Button-3>", lambda e, t=t: self.task_menu(e, t))
+            w.bind("<Button-3>", lambda e, t=t: self.task_menu(e, t, later))
 
-    def task_menu(self, e, t: Task):
+    def task_menu(self, e, t: Task, later=False):
         m = tk.Menu(self.root, tearoff=0, bg=SURF2, fg=TEXT, activebackground=ACCENT, bd=0)
-        m.add_command(label="Mark not done" if t.done else "Mark done", command=lambda: self.toggle(t))
+        if not later:  # a task for a later day can't be ticked yet
+            m.add_command(label="Mark not done" if t.done else "Mark done", command=lambda: self.toggle(t))
         m.add_command(label="Edit…", command=lambda: Editor(self, "task", t))
         pm = tk.Menu(m, tearoff=0, bg=SURF2, fg=TEXT, activebackground=ACCENT)
         for p, n in PRIORITIES.items():

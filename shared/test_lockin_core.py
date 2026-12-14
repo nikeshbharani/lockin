@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from lockin_core import (History, Routine, Store, Task, fmt_stamp, ordinal, parse_date, parse_time,
-                         plan_date, reminder_text, sort_tasks)
+                         plan_date, reminder_text, sort_tasks, upcoming_heading)
 
 THU = date(2026, 12, 3)   # Thursday
 SAT = date(2026, 12, 5)   # Saturday
@@ -392,6 +392,58 @@ class HandEditedData(Base):
         s.refresh_day(THU)          # and nothing downstream falls over
         s.today_tasks(THU)
         s.due_reminders()
+
+class UpcomingTests(Base):
+    """Tasks scheduled for later days: the Upcoming list (l in the TUI, lockin upcoming, Coming up on Windows)."""
+
+    def test_grouped_by_day_soonest_first(self):
+        st = self.store
+        st.add_task("today", date="2026-12-03")
+        st.add_task("late low", date="2026-12-05", priority=3)
+        st.add_task("next year", date="2027-06-01")
+        st.add_task("timed", date="2026-12-05", time="09:00")
+        st.add_task("late high", date="2026-12-05", priority=1)
+        st.add_task("tomorrow", date="2026-12-04")
+        days = st.upcoming(THU)
+        self.assertEqual([d for d, _ in days], ["2026-12-04", "2026-12-05", "2027-06-01"])
+        # within a day: by time (untimed last), then priority
+        self.assertEqual([t.title for t in days[1][1]], ["timed", "late high", "late low"])
+        self.assertNotIn("today", [t.title for _, ts in days for t in ts])
+        self.assertEqual(len(st.upcoming_tasks(THU)), 5)
+
+    def test_joins_today_on_its_day(self):
+        t = self.store.add_task("Dentist", date="2026-12-04")
+        self.assertIn(t, self.store.upcoming_tasks(THU))
+        self.assertNotIn(t, self.store.today_tasks(THU))
+        nxt = date(2026, 12, 4)
+        self.store.refresh_day(nxt)
+        self.assertIn(t.id, [x.id for x in self.store.today_tasks(nxt)])
+        self.assertEqual(self.store.upcoming_tasks(nxt), [])
+
+    def test_clock_went_back(self):
+        # a task for "today" ticked, then the clock goes back a day: it's ahead of the clock now, but already
+        # finished today, so it stays in Today's Done rather than showing up as coming up
+        t = self.store.add_task("Gym", date="2026-12-04")
+        t.done, t.done_on = True, "2026-12-03"
+        self.assertNotIn(t, self.store.upcoming_tasks(THU))
+        self.assertIn(t, self.store.today_tasks(THU))
+        # an open one is simply upcoming again (so it can still be seen, edited or deleted)
+        u = self.store.add_task("Read", date="2026-12-04")
+        self.assertIn(u, self.store.upcoming_tasks(THU))
+
+    def test_headings(self):
+        d = date(2026, 12, 14)
+        for iso, want in [("2026-12-15", ("Tomorrow · Tue 15 Dec", "")),
+                          ("2026-12-18", ("Fri 18 Dec", "in 4 days")),
+                          ("2026-12-27", ("Sun 27 Dec", "in 13 days")),
+                          ("2026-12-28", ("Mon 28 Dec", "in 2 weeks")),
+                          ("2027-01-01", ("Fri 1 Jan 2027", "in 2 weeks")),  # another year: the year shows
+                          ("2027-02-12", ("Fri 12 Feb 2027", "in 2 months")),
+                          ("2027-06-01", ("Tue 1 Jun 2027", "in 6 months")),
+                          ("2027-12-14", ("Tue 14 Dec 2027", "in a year")),
+                          ("2031-12-14", ("Sun 14 Dec 2031", "in 5 years"))]:
+            self.assertEqual(upcoming_heading(iso, d), want, iso)
+
 
 class HistoryTests(Base):
     def setUp(self):

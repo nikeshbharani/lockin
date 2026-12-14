@@ -131,6 +131,29 @@ def _nearest_day_month(d: int, m: int, base: date) -> date:
     raise ValueError(f"There's no {d} {MONTHS[m - 1]} in {base.year + 1}. Add the year, e.g. {d}/{m}/{leap}")
 
 
+def upcoming_heading(iso: str, today: date | None = None) -> tuple[str, str]:
+    """How a day in the Upcoming list is headed: (name, how far).
+    ('Tomorrow · Tue 15 Dec', ''), ('Fri 18 Dec', 'in 4 days'), ('Tue 1 Jun 2027', 'in 6 months').
+    The year shows whenever it isn't this year's, so a date read as next year stands out."""
+    today = today or date.today()
+    d = date.fromisoformat(iso)
+    name = f"{DAY_NAMES[d.weekday()]} {d.day} {MONTHS[d.month - 1]}" + (f" {d.year}" if d.year != today.year else "")
+    n = (d - today).days
+    if n == 1:
+        return f"Tomorrow · {name}", ""
+    if n < 14:
+        how = f"in {n} days"
+    elif n < 60:
+        how = f"in {n // 7} weeks"
+    elif n < 365:
+        how = f"in {round(n / 30.44)} months"
+    elif n < 548:  # up to a year and a half
+        how = "in a year"
+    else:
+        how = f"in {round(n / 365.25)} years"
+    return name, how
+
+
 MAX_YEARS_AHEAD = 5  # a date further out is almost surely a typo ('1/1/99' read as 2099) or a wrong clock
 
 
@@ -627,8 +650,18 @@ class Store:
         return n
 
     def upcoming_tasks(self, today: date | None = None) -> list[Task]:
+        """Tasks scheduled for a later day, soonest first (then by time, then priority). They join Today on
+        their day. (A future-dated task already ticked today, after the clock went back, shows on Today.)"""
         ts = (today or date.today()).isoformat()
-        return sorted([t for t in self.tasks if t.date > ts], key=lambda t: (t.date, t.time or "99"))
+        return sorted([t for t in self.tasks if t.date > ts and not (t.done and t.done_on == ts)],
+                      key=lambda t: (t.date, t.time or "99", t.priority))
+
+    def upcoming(self, today: date | None = None) -> list[tuple[str, list[Task]]]:
+        """upcoming_tasks grouped by day: [(iso date, tasks), ...], soonest first."""
+        days: dict[str, list[Task]] = {}
+        for t in self.upcoming_tasks(today):
+            days.setdefault(t.date, []).append(t)
+        return list(days.items())
 
     # ---------- edits ----------
     def add_task(self, title: str, **kw) -> Task:
