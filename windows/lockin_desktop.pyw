@@ -21,7 +21,7 @@ for p in (HERE, HERE.parent / "shared"):
         break
 
 from lockin_core import (DAY_NAMES, PRIORITIES, REPEAT_LABELS, Routine, Store,  # noqa: E402
-                         Task, parse_date, parse_time, reminder_text)
+                         Task, parse_time, plan_date, reminder_text)
 
 IS_WIN = sys.platform.startswith("win")
 
@@ -173,12 +173,15 @@ class Editor(tk.Toplevel):
             self.extra = tk.Frame(self, bg=SURF)
             self.extra.pack(fill="x", pady=(8, 0))
             self.days = set(item.days if item and item.days else [0, 2, 4])
-            self.once_var = tk.StringVar(value=(item.date if item and item.date else ""))
+            self.once_shown = item.date if item and item.date else ""
+            self.once_var = tk.StringVar(value=self.once_shown)
             self._repeat_changed(self.repeat.get())
         else:
             self._section("Day")
             today = date.today().isoformat()
-            self.date_var = tk.StringVar(value="" if not item or item.date <= today else item.date)
+            # empty for today's (and overdue) tasks; left empty when editing, an overdue task keeps its date
+            self.date_shown = "" if not item or item.date <= today else item.date
+            self.date_var = tk.StringVar(value=self.date_shown)
             self._entry(self.date_var, "today · tomorrow · fri · 25/12 · 2026-12-25")
 
         self._section("Time (optional)")
@@ -271,7 +274,8 @@ class Editor(tk.Toplevel):
             pri = self.pri.value
             if self.kind == "task":
                 data = dict(title=title, priority=pri, time=tm, remind=remind,
-                            date=parse_date(self.date_var.get()))
+                            date=plan_date(self.date_var.get(), current=self.item.date, shown=self.date_shown)
+                            if self.item else plan_date(self.date_var.get()))
                 if self.item:
                     self.app.store.update_task(self.item.id, **data)
                 else:
@@ -286,7 +290,10 @@ class Editor(tk.Toplevel):
                 if rep == "once":
                     if not self.once_var.get().strip():
                         raise ValueError("Pick the date")
-                    data["date"] = parse_date(self.once_var.get())
+                    data["date"] = plan_date(self.once_var.get(), current=self.item.date, shown=self.once_shown) \
+                        if self.item else plan_date(self.once_var.get())
+                    if data["active"] and data["date"] < date.today().isoformat():
+                        raise ValueError("That date has passed: pick a new one, or untick Active")
                 if self.item:
                     self.app.store.update_routine(self.item.id, **data)
                 else:
@@ -447,6 +454,13 @@ class App:
         self.store.toggle(t.id)
         self.render()
 
+    def toggle_routine(self, r: Routine):
+        if not r.active and r.passed():  # its one date is over: turning it on needs a new date
+            Editor(self, "routine", r)
+            return
+        self.store.update_routine(r.id, active=not r.active)
+        self.render()
+
     # ── rendering ──
     def render(self):
         today = date.today()
@@ -564,7 +578,7 @@ class App:
             sw = tk.Label(row, text="On" if r.active else "Paused", font=UI.f(9, "bold"), padx=10, pady=3,
                           bg=OK if r.active else SURF2, fg=BG if r.active else MUTED, cursor="hand2")
             sw.pack(side="right", padx=12)
-            sw.bind("<Button-1>", lambda e, r=r: (self.store.update_routine(r.id, active=not r.active), self.render()))
+            sw.bind("<Button-1>", lambda e, r=r: self.toggle_routine(r))
             for w in [row, body] + list(body.winfo_children()):
                 w.bind("<Button-1>", lambda e, r=r: Editor(self, "routine", r))
 

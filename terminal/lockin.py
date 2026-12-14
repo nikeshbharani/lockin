@@ -33,7 +33,7 @@ for p in (HERE, HERE.parent / "shared"):
         break
 
 from lockin_core import (DAY_NAMES, PRIORITIES, REPEAT_LABELS, REPEATS, DayEntry, DayRecord, History,  # noqa: E402
-                         Routine, Store, Task, fmt_stamp, parse_date, parse_time, reminder_text)
+                         Routine, Store, Task, fmt_stamp, parse_time, plan_date, reminder_text)
 
 PRI_SHORT = {1: "!!!", 2: "!! ", 3: "!  "}
 PRI_ARG = {"high": 1, "h": 1, "1": 1, "medium": 2, "med": 2, "m": 2, "2": 2, "low": 3, "l": 3, "3": 3}
@@ -359,12 +359,13 @@ def edit_date(iso: str) -> str:
     return iso
 
 
-def task_form(task: Task | None) -> Form:
+def task_form(task: Task | None, shown: str = "") -> Form:
+    """`shown`: the date text the edit form starts with (edit_date of the task's date)."""
     t = task
     return Form("Edit task" if t else "New task", [
         Field("title", "Task", "text", t.title if t else "", hint="What do you need to do?"),
         Field("priority", "Priority", "choice", [p for p, _ in PRI_OPTS].index(t.priority) if t else 1, PRI_OPTS),
-        Field("date", "Date", "text", edit_date(t.date) if t else "",
+        Field("date", "Date", "text", shown if t else "",
               placeholder="--/--", help="Date: today · tomorrow · fri · +3 · 25/12 · empty = today"),
         Field("time", "Time", "text", t.time or "" if t else "", placeholder="--:--",
               help="Time: 7 · 7:30 · 0730 · 19:00 · 6pm (empty = any time)", beside=True),
@@ -372,13 +373,15 @@ def task_form(task: Task | None) -> Form:
     ], info=[("Added", fmt_stamp(t.created))] if t else None)
 
 
-def validate_task(v: dict) -> dict:
+def validate_task(v: dict, task: Task | None = None, shown: str = "") -> dict:
+    """`task`/`shown` when editing: a date field left as shown keeps the task's date, even a passed one."""
     title = v["title"].strip()
     if not title:
         raise ValueError("Give the task a name")
     tm = parse_time(v["time"])
+    day = plan_date(v["date"], current=task.date, shown=shown) if task else plan_date(v["date"])
     return dict(title=title, priority=PRI_OPTS[v["priority"]][0], time=tm,
-                date=parse_date(v["date"]), remind=bool(v["remind"] and tm))
+                date=day, remind=bool(v["remind"] and tm))
 
 
 def routine_form(r: Routine | None) -> Form:
@@ -397,7 +400,8 @@ def routine_form(r: Routine | None) -> Form:
     ])
 
 
-def validate_routine(v: dict) -> dict:
+def validate_routine(v: dict, routine: Routine | None = None) -> dict:
+    """`routine` when editing: its one-date date left as it was is kept, even if that day has passed."""
     title = v["title"].strip()
     if not title:
         raise ValueError("Give the routine a name")
@@ -410,7 +414,10 @@ def validate_routine(v: dict) -> dict:
     if repeat == "once":
         if not v["date"].strip():
             raise ValueError("Pick a date for a one-date routine")
-        out["date"] = parse_date(v["date"])
+        out["date"] = plan_date(v["date"], current=routine.date, shown=routine.date or "") \
+            if routine else plan_date(v["date"])
+    if repeat == "once" and out["active"] and out["date"] < date.today().isoformat():
+        raise ValueError("That date has passed: pick a new one, or turn Active off")
     if out["remind"] and not out["time"]:
         raise ValueError("Reminders need a time (or turn Reminder off)")
     return out
@@ -749,12 +756,13 @@ class App:
         if self.tab == 0:
             if item.routine_id:
                 self.msg = "This came from a routine: edits apply to today only. Change the routine in Routines."
-            res = task_form(item).run(self.scr, validate_task)
+            shown = edit_date(item.date)  # once, so the form and the check agree even across midnight
+            res = task_form(item, shown).run(self.scr, lambda v: validate_task(v, item, shown))
             if res:
                 self.do(f"edit “{res['title']}”", lambda: self.store.update_task(item.id, **res))
                 self.msg = "Task updated"
         else:
-            res = routine_form(item).run(self.scr, validate_routine)
+            res = routine_form(item).run(self.scr, lambda v: validate_routine(v, item))
             if res:
                 self.do(f"edit routine “{res['title']}”", lambda: self.store.update_routine(item.id, **res))
                 self.msg = "Routine updated"
@@ -841,6 +849,8 @@ class App:
                         self.msg = "All done for today. Locked in. ✓" if left == 0 else f"{left} left"
             elif ch in ("\n", "\r", curses.KEY_ENTER):
                 self.edit(cur)
+            elif not cur.active and cur.passed():
+                self.msg = "Its date has passed: Enter to pick a new one"
             else:
                 resume = not cur.active  # update_routine() changes cur in place, so read it first
                 self.do(f"{'resume' if resume else 'pause'} “{cur.title}”",
@@ -1138,7 +1148,7 @@ def main(argv=None) -> None:
         elif args.cmd == "add":
             tm = parse_time(args.time) if args.time else None
             t = store.add_task(" ".join(args.title), priority=PRI_ARG[args.priority], time=tm,
-                               date=parse_date(args.date), remind=args.remind and bool(tm))
+                               date=plan_date(args.date), remind=args.remind and bool(tm))
             print(f"Added: {t.title} ({t.date}{' ' + t.time if t.time else ''})")
         elif args.cmd == "done":
             store.refresh_day()
@@ -1157,14 +1167,15 @@ def main(argv=None) -> None:
             for rt in store.routines:
                 print(f"{'●' if rt.active else '○'} {PRI_SHORT[rt.priority]} {rt.title}  —  {rt.describe()}")
         elif args.cmd == "routine":
+            tm = parse_time(args.time) if args.time else None
             kw = dict(repeat=args.repeat or "daily", priority=PRI_ARG[args.priority],
-                      time=parse_time(args.time) if args.time else None, remind=not args.no_remind)
+                      time=tm, remind=not args.no_remind and bool(tm))  # no time, nothing to remind at
             if args.days:
                 kw["repeat"] = "days"
                 kw["days"] = sorted({[n.lower() for n in DAY_NAMES].index(x.strip()[:3].lower())
                                      for x in args.days.split(",") if x.strip()})
             if args.on:
-                kw["repeat"], kw["date"] = "once", parse_date(args.on)
+                kw["repeat"], kw["date"] = "once", plan_date(args.on)
             rt = store.add_routine(" ".join(args.title), **kw)
             print(f"Routine saved: {rt.title} — {rt.describe()}")
             timer = UNIT_DIR / "lockin-notify.timer"

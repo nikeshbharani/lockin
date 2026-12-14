@@ -6,6 +6,7 @@ Pure standard library.
 """
 from __future__ import annotations
 
+import calendar
 import json
 import os
 import sys
@@ -27,6 +28,7 @@ REPEAT_LABELS = {
     "once": "One date",
 }
 DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 SORT_MODES = ["priority", "time"]
 
 
@@ -66,7 +68,13 @@ def parse_time(text: str) -> str | None:
 
 def parse_date(text: str, base: date | None = None) -> str:
     """Accept 'today', 'tomorrow', 'YYYY-MM-DD', 'DD/MM', '+3' (days from now), weekday names."""
-    base = base or date.today()
+    try:
+        return _parse_date(text, base or date.today())
+    except OverflowError:  # '+99999999', or 'tomorrow' on a clock stuck at 9999-12-31: past the last date
+        raise ValueError(f"'{text}' is too far ahead") from None
+
+
+def _parse_date(text: str, base: date) -> str:
     t = text.strip().lower()
     if t in ("", "today", "t"):
         return base.isoformat()
@@ -92,11 +100,77 @@ def parse_date(text: str, base: date | None = None) -> str:
             try:
                 res = date(y, m, d)
             except ValueError:
+                if (d, m) == (29, 2) and 1 <= y <= 9999:
+                    leap = next((n for n in range(y + 1, y + 9) if calendar.isleap(n)), y + 4)
+                    raise ValueError(f"There's no 29 Feb in {y}. Next one: 29/2/{leap}") from None
                 break
-            if len(parts) == 2 and res < base:
-                res = date(y + 1, m, d)
+            if len(parts) == 2:
+                res = _nearest_day_month(d, m, base)
             return res.isoformat()
     raise ValueError(f"Can't read date '{text}'. Try 2026-12-25, 25/12, tomorrow, +3 or fri")
+
+
+def _nearest_day_month(d: int, m: int, base: date) -> date:
+    """The date a day/month typed without a year means: the nearest one, before or after `base`.
+    On 13 Dec, '11/11' is last month's (32 days back beats 333 ahead), so plan_date says it has passed,
+    while '1/1' is next January's (19 days ahead). If they're equally far, the coming one wins.
+    29/2 has no 'next one' in most years: its last one counts only if it was under half a year ago."""
+    def on(year: int) -> date | None:
+        try:
+            return date(year, m, d)
+        except ValueError:  # 29/2 outside a leap year, or past year 9999
+            return None
+    near = [x for x in (on(base.year - 1), on(base.year), on(base.year + 1)) if x]
+    past = max((x for x in near if x < base), default=None)
+    ahead = min((x for x in near if x >= base), default=None)
+    if past and (base - past).days < ((ahead - base).days if ahead else 183):
+        return past
+    if ahead:
+        return ahead
+    leap = next((n for n in range(base.year + 1, base.year + 9) if calendar.isleap(n)), base.year + 4)
+    raise ValueError(f"There's no {d} {MONTHS[m - 1]} in {base.year + 1}. Add the year, e.g. {d}/{m}/{leap}")
+
+
+MAX_YEARS_AHEAD = 5  # a date further out is almost surely a typo ('1/1/99' read as 2099) or a wrong clock
+
+
+def fmt_day(iso: str) -> str:
+    """'2026-12-12' -> '12 Dec 2026' (how a checked date is named in messages)."""
+    d = date.fromisoformat(iso)
+    return f"{d.day} {MONTHS[d.month - 1]} {d.year}"
+
+
+def plan_date(text: str, today: date | None = None, current: str | None = None, shown: str | None = None) -> str:
+    """Read the date typed for a task (or a one-date routine) and check it's one you can still plan for.
+
+    A date that has passed is refused: that day is over, so a task can't belong to it (it would just show up
+    overdue, with no day in the history log). So is a date more than MAX_YEARS_AHEAD years out.
+    When editing, pass the item's date as `current` and the text the form first showed as `shown`:
+    leaving the field as it was keeps `current` even if it has passed (an overdue task stays overdue,
+    and a form left open over midnight doesn't move the task), and typing that same date again is fine too.
+    `today` is the local date by the computer's clock: the same day the Today tab is built from.
+    """
+    today = today or date.today()
+    if current is not None and shown is not None and text.strip().lower() == shown.strip().lower():
+        return current
+    iso = parse_date(text, today)
+    if iso == current:
+        return iso
+    if iso < today.isoformat():
+        raise ValueError(f"{fmt_day(iso)} has passed: today is {fmt_day(today.isoformat())}")
+    if iso > _add_years(today, MAX_YEARS_AHEAD).isoformat():
+        # (naming today shows up a wrong clock: "today is 1 Jan 1970")
+        raise ValueError(f"{fmt_day(iso)} is over {MAX_YEARS_AHEAD} years away: today is {fmt_day(today.isoformat())}")
+    return iso
+
+
+def _add_years(d: date, years: int) -> date:
+    if d.year + years > date.max.year:  # a clock set near year 9999
+        return date.max
+    try:
+        return d.replace(year=d.year + years)
+    except ValueError:  # 29 Feb into a non-leap year
+        return d.replace(year=d.year + years, day=28)
 
 
 def fmt_time(hhmm: str | None) -> str:
@@ -243,6 +317,10 @@ class Routine:
         if self.repeat == "once":
             return self.date == d.isoformat()
         return False
+
+    def passed(self, today: date | None = None) -> bool:
+        """A one-date routine whose day is over (refresh_day pauses it; resuming needs a new date)."""
+        return self.repeat == "once" and bool(self.date) and self.date < (today or date.today()).isoformat()
 
     def describe(self) -> str:
         if self.repeat == "days":

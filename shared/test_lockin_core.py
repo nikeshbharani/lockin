@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from lockin_core import (History, Routine, Store, Task, fmt_stamp, ordinal, parse_date, parse_time,
-                         reminder_text, sort_tasks)
+                         plan_date, reminder_text, sort_tasks)
 
 THU = date(2026, 12, 3)   # Thursday
 SAT = date(2026, 12, 5)   # Saturday
@@ -51,8 +51,121 @@ class ParsingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_date("31/02", THU)
 
+    def test_dates_at_the_edges(self):
+        # 29/2 typed after this year's has gone: next year has none, so say so (not a raw Python error)
+        with self.assertRaisesRegex(ValueError, "no 29 Feb in 2029.*29/2/2032"):
+            parse_date("29/2", date(2028, 9, 15))  # 199 days after the last one, none next year
+        with self.assertRaisesRegex(ValueError, "no 29 Feb in 2026. Next one: 29/2/2028"):
+            parse_date("29/2", THU)
+        with self.assertRaisesRegex(ValueError, "no 29 Feb in 2027"):
+            parse_date("29/2/27", THU)
+        # a day/month without a year is the nearest one, before or after (plan_date refuses a past one)
+        self.assertEqual(parse_date("2/12", THU), "2026-12-02")
+        self.assertEqual(parse_date("1/11", THU), "2026-11-01")    # 32 days back beats 333 ahead
+        self.assertEqual(parse_date("11/11", date(2026, 12, 13)), "2026-11-11")
+        self.assertEqual(parse_date("15/12", date(2027, 1, 5)), "2026-12-15")  # across New Year too
+        self.assertEqual(parse_date("5/1", date(2026, 12, 28)), "2027-01-05")
+        self.assertEqual(parse_date("1/7", THU), "2026-07-01")     # 155 days back beats 210 ahead
+        self.assertEqual(parse_date("1/6", THU), "2027-06-01")     # 180 ahead beats 185 back
+        self.assertEqual(parse_date("3/6", date(2026, 12, 3)), "2027-06-03")  # 183 back vs 182 ahead
+        self.assertEqual(parse_date("29/2", date(2028, 7, 1)), "2028-02-29")  # 4 months back: that one
+        with self.assertRaisesRegex(ValueError, "no 29 Feb in 2029"):        # 9 months back: too long ago
+            parse_date("29/2", date(2028, 12, 1))
+        self.assertEqual(parse_date("29/2", date(2028, 3, 1)), "2028-02-29")
+        self.assertEqual(parse_date("29/2", date(2028, 1, 10)), "2028-02-29")
+        self.assertEqual(parse_date("31/12", date(2026, 12, 31)), "2026-12-31")  # today, not next year
+        # past the last date Python knows: a readable error, never an OverflowError crash
+        for text, base in [("+99999999", THU), ("tomorrow", date.max), ("fri", date.max), ("+1", date.max)]:
+            with self.assertRaisesRegex(ValueError, "too far ahead"):
+                parse_date(text, base)
+
+
+class PlanDateTests(unittest.TestCase):
+    """The date typed for a task or a one-date routine must be today or later (and not absurdly far out)."""
+
+    def test_today_and_later_are_fine(self):
+        for text, want in [("", "2026-12-03"), ("today", "2026-12-03"), ("tomorrow", "2026-12-04"),
+                           ("+3", "2026-12-06"), ("fri", "2026-12-04"), ("2026-12-03", "2026-12-03"),
+                           ("25/12", "2026-12-25"), ("1/1", "2027-01-01"),  # 1/1 is next year's: not refused
+                           ("3/12", "2026-12-03"), ("1/6", "2027-06-01"),  # nearer next year than last
+                           ("2031-12-03", "2031-12-03")]:                    # exactly 5 years: allowed
+            self.assertEqual(plan_date(text, THU), want, text)
+
+    def test_passed_dates_are_refused(self):
+        for text in ("2026-12-02", "20261202", "2/12/2026", "1/1/1", "1/1/0", "1970-01-01", "2/12/26",
+                     "2/12", "15/11", "1/11", "1/7"):  # a day/month nearer behind than ahead has passed
+            with self.assertRaisesRegex(ValueError, "has passed: today is 3 Dec 2026"):
+                plan_date(text, THU)
+        with self.assertRaisesRegex(ValueError, "1 Jan 2001 has passed"):  # says how it was read
+            plan_date("1/1/1", THU)
+
+    def test_far_future_is_refused(self):
+        for text in ("2031-12-04", "1/1/99", "+1827", "9999-12-31"):
+            with self.assertRaisesRegex(ValueError, "over 5 years away"):
+                plan_date(text, THU)
+        self.assertEqual(plan_date("+1826", THU), "2031-12-03")
+        # from 29 Feb the limit is 28 Feb five years on (no 29 Feb in 2033)
+        self.assertEqual(plan_date("2033-02-28", date(2028, 2, 29)), "2033-02-28")
+        with self.assertRaises(ValueError):
+            plan_date("2033-03-01", date(2028, 2, 29))
+        self.assertEqual(plan_date("tomorrow", date(9998, 6, 1)), "9998-06-02")  # limit capped at year 9999
+
+    def test_unreadable_text_still_says_how_to_type_it(self):
+        for text in ("yesterday", "-1", "abc", "32/12", "12/25", "2026-13-01"):
+            with self.assertRaisesRegex(ValueError, "Can't read date"):
+                plan_date(text, THU)
+
+    def test_editing_keeps_a_passed_date_left_as_it_was(self):
+        # an overdue task: the form shows its ISO date; saving it unchanged keeps it overdue
+        self.assertEqual(plan_date("2026-11-20", THU, current="2026-11-20", shown="2026-11-20"), "2026-11-20")
+        self.assertEqual(plan_date(" 2026-11-20 ", THU, current="2026-11-20", shown="2026-11-20"), "2026-11-20")
+        # (Windows shows such a task's date as empty)
+        self.assertEqual(plan_date("", THU, current="2026-11-20", shown=""), "2026-11-20")
+        # typing the same date another way is fine too
+        self.assertEqual(plan_date("20/11/2026", THU, current="2026-11-20", shown="2026-11-20"), "2026-11-20")
+        # but moving it to a different passed day is not
+        with self.assertRaisesRegex(ValueError, "has passed"):
+            plan_date("2026-11-21", THU, current="2026-11-20", shown="2026-11-20")
+        # moving it forward is
+        self.assertEqual(plan_date("today", THU, current="2026-11-20", shown="2026-11-20"), "2026-12-03")
+
+    def test_form_left_open_over_midnight(self):
+        # opened on the 3rd showing "today"; saved after midnight with the field untouched: the task stays
+        # on the 3rd instead of silently moving to the 4th...
+        self.assertEqual(plan_date("today", date(2026, 12, 4), current="2026-12-03", shown="today"), "2026-12-03")
+        # ...and a new task typed as the 3rd is refused once the 3rd is over
+        with self.assertRaisesRegex(ValueError, "has passed"):
+            plan_date("2026-12-03", date(2026, 12, 4))
+
+    def test_wrong_clock(self):
+        # clock stuck in 1970: relative dates work, a real date is flagged with the clock as the likely cause
+        self.assertEqual(plan_date("tomorrow", date(1970, 1, 1)), "1970-01-02")
+        with self.assertRaisesRegex(ValueError, "today is 1 Jan 1970"):
+            plan_date("2026-12-25", date(1970, 1, 1))
+        # clock far ahead: the message names the day the computer thinks it is
+        with self.assertRaisesRegex(ValueError, "today is 1 Jan 2099"):
+            plan_date("2026-12-25", date(2099, 1, 1))
+
+    def test_time_zones(self):
+        # 'today' is the local day by the clock, the same day the Today tab is built from (see refresh_day):
+        # just after midnight in Tokyo it is already the 4th there while UTC is still on the 3rd
+        import os, subprocess, sys
+        code = ("import sys; sys.path.insert(0, %r); from lockin_core import plan_date; "
+                "from datetime import date; print(plan_date('today'), date.today())") % str(Path(__file__).parent)
+        for tz in ("Asia/Tokyo", "Pacific/Kiritimati", "Pacific/Pago_Pago", "UTC"):
+            out = subprocess.run([sys.executable, "-c", code], env={**os.environ, "TZ": tz},
+                                 capture_output=True, text=True, check=True).stdout.split()
+            self.assertEqual(out[0], out[1], tz)
+
 
 class RoutineTests(Base):
+    def test_passed(self):
+        r = Routine("Dentist", "once", date="2026-12-03")
+        self.assertFalse(r.passed(THU))            # its day: not over yet
+        self.assertTrue(r.passed(date(2026, 12, 4)))
+        self.assertFalse(Routine("a", "daily").passed(SAT))
+        self.assertFalse(Routine("a", "once").passed(SAT))  # no date at all (hand-edited data)
+
     def test_occurrence_rules(self):
         self.assertTrue(Routine("a", "daily").occurs_on(SAT))
         self.assertTrue(Routine("a", "weekdays").occurs_on(THU))

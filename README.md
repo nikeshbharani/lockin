@@ -70,7 +70,10 @@ Undo goes back over your last 5 changes (adds, edits, deletes, ticks, pauses), u
 
 In a form: `↑↓`/`Tab` move between fields, `←→` change a choice, `Space` toggles, `Enter` saves, `Esc` cancels.
 Times can be typed as `7`, `7:30`, `0730`, `19:00` or `7pm`. Dates as `today`, `tomorrow`, `fri`,
-`+3`, `25/12` or `2026-12-25`.
+`+3`, `25/12` or `2026-12-25`. A date has to be today or later (and within 5 years): a day that has
+passed is refused, since there's nothing left to plan on it. A day/month without a year means the nearest
+one, before or after today: on 13 Dec, `1/1` is next January, but `11/11` is last month's and is refused.
+Editing an overdue task keeps its date unless you change it.
 
 **Commands** (handy in scripts or your shell startup)
 
