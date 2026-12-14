@@ -504,32 +504,17 @@ class App:
             x += len(label) + 1
         room = W - 2 - (x + 2)  # right of the tabs
         fitting = lambda *texts: next((t for t in texts if len(t) <= room), "")  # longest first
+        # what the list shows; the keys are in the footer
         if self.tab == 0 and self.view == "history":
-            info = fitting("History · last 30 days  (h)", "History  (h)", "History")
+            info = fitting("History · last 30 days", "History")
             put(s, 2, W - len(info) - 2, info, cp(Colors.ACCENT) | curses.A_BOLD)
         elif self.tab == 0 and self.view == "upcoming":
-            info = fitting("Upcoming · scheduled for later  (l)", "Upcoming  (l)", "Upcoming")
+            info = fitting("Upcoming · scheduled for later", "Upcoming")
             put(s, 2, W - len(info) - 2, info, cp(Colors.ACCENT) | curses.A_BOLD)
         elif self.tab == 0:
-            n = len(self.store.upcoming_tasks(today))
-            pri = self.sort == "priority"
-            sort_texts = (f"Sort: {'Priority' if pri else 'Time'}  (s)", f"{'Priority' if pri else 'Time'} (s)")
-            later_texts = (f"{n} coming up  (l)", f"{n} later (l)") if n else ("",)
-            # both if they fit (shortening the sort label first), else just the count of what's coming up
-            info, later = "", ""
-            for later_t in later_texts:
-                for sort_t in sort_texts:
-                    if len(sort_t) + (4 + len(later_t) if later_t else 0) <= room:
-                        info, later = sort_t, later_t
-                        break
-                if info:
-                    break
-            if not info:
-                later = fitting(*later_texts)
-            if info:
-                put(s, 2, W - len(info) - 2, info, cp(Colors.DIM))
-            if later:
-                put(s, 2, W - len(info) - 2 - (4 if info else 0) - len(later), later, cp(Colors.ACCENT))
+            name = "Priority" if self.sort == "priority" else "Time"
+            info = fitting(f"Sort: {name}", name)
+            put(s, 2, W - len(info) - 2, info, cp(Colors.DIM))
         put(s, 3, 1, "─" * (W - 2), cp(Colors.DIM))
         items = self.items()
         top, bottom = 4, H - 2
@@ -865,7 +850,7 @@ class App:
                 self.do(f"add “{res['title']}”", lambda: self.store.add_task(**res))
                 if res["date"] > date.today().isoformat():
                     when = upcoming_heading(res["date"])[0].split(" · ")[-1]
-                    self.msg = f"Added “{res['title']}” for {when}" + ("" if self.view == "upcoming" else "  (l to see)")
+                    self.msg = f"Added “{res['title']}” for {when}"
                 else:
                     self.msg = f"Added “{res['title']}”"
         else:
@@ -889,7 +874,7 @@ class App:
                 if self.view == "upcoming" and res["date"] <= today:
                     self.msg = "Task updated: it's on Today now"
                 elif self.view != "upcoming" and res["date"] > today:
-                    self.msg = f"Task updated: moved to {upcoming_heading(res['date'])[0].split(' · ')[-1]}  (l to see)"
+                    self.msg = f"Task updated: moved to {upcoming_heading(res['date'])[0].split(' · ')[-1]}"
                 else:
                     self.msg = "Task updated"
         else:

@@ -72,8 +72,8 @@ misses from the day the log started; before that it shows how many were done. `S
 first ("Tomorrow · Tue 15 Dec", "Fri 18 Dec  in 4 days", "Tue 1 Jun 2027  in 6 months"). The year shows
 whenever it isn't this year's, so a date read differently than you meant stands out. `e`/`Enter` edits
 (give it today's date to bring it onto Today now), `d` deletes, `p` cycles priority, `a` adds, `u`/`r`
-undo and redo; a task can't be ticked before its day. `l` or `Esc` goes back. When something is scheduled,
-Today's top line says how many ("3 coming up (l)"). `lockin upcoming` prints the same in the shell.
+undo and redo; a task can't be ticked before its day. `l` or `Esc` goes back. `lockin upcoming` prints the
+same in the shell.
 
 Undo goes back over your last 5 changes (adds, edits, deletes, ticks, pauses), until you quit or the day ends.
 
