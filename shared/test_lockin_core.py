@@ -376,6 +376,34 @@ class DaylightSaving(Base):
 
 
 class HandEditedData(Base):
+    def test_wrong_shapes_dont_stop_the_app(self):
+        p = self.store.path
+        bak = p.with_suffix(".corrupt.json")
+        # not LockIN's data at all: moved aside, start empty
+        for content in (b"[1, 2]", b"5", b"null", b'"text"', b"\xff\xfe\x00garbage", b""):
+            bak.unlink(missing_ok=True)
+            p.write_bytes(content)
+            s = Store(p)
+            self.assertEqual((s.tasks, s.routines), ([], []), content)
+            self.assertFalse(p.exists(), content)
+            self.assertEqual(bak.read_bytes(), content, content)
+        # parts of the wrong shape: skipped, the rest kept, the original copied aside
+        bak.unlink(missing_ok=True)
+        content = json.dumps({"tasks": [{"title": "Keep me", "id": "k"}, 5, "x", None],
+                              "routines": "oops", "settings": ["sort"]})
+        p.write_text(content)
+        s = Store(p)
+        self.assertEqual([t.title for t in s.tasks], ["Keep me"])
+        self.assertEqual(s.routines, [])
+        self.assertEqual(s.settings.get("sort", "priority"), "priority")
+        self.assertEqual(bak.read_text(), content)
+        s.add_task("Works after")  # saving still fine
+        self.assertEqual([t.title for t in Store(p).tasks], ["Keep me", "Works after"])
+        # a good file makes no copy
+        bak.unlink()
+        Store(p)
+        self.assertFalse(bak.exists())
+
     def test_nonsense_values_load_as_defaults(self):
         self.store.path.write_text(json.dumps({"tasks": [
             {"title": "Bad date", "date": "someday", "id": "a"},

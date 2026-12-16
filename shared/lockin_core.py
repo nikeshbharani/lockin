@@ -11,6 +11,7 @@ import functools
 import json
 import locale
 import os
+import shutil
 import sys
 import tempfile
 import uuid
@@ -564,16 +565,29 @@ class Store:
             return
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError):  # ValueError: bad JSON, or bytes that aren't UTF-8 text
+            raw = None
+        if not isinstance(raw, dict):  # unreadable, or JSON that isn't LockIN's (a list, a number...)
             backup = self.path.with_suffix(".corrupt.json")
             try:
                 self.path.replace(backup)
             except OSError:
                 pass
             return
-        self.tasks = [Task.from_dict(t) for t in raw.get("tasks", [])]
-        self.routines = [Routine.from_dict(r) for r in raw.get("routines", [])]
-        self.settings.update(raw.get("settings", {}))
+        # Hand-edited parts of the wrong shape are skipped, keeping everything else; the file as it was is
+        # copied aside first, since the next save rewrites it without them.
+        tasks, routines, settings = raw.get("tasks", []), raw.get("routines", []), raw.get("settings", {})
+        ok = lambda xs: isinstance(xs, list) and all(isinstance(x, dict) for x in xs)  # noqa: E731
+        if not (ok(tasks) and ok(routines) and isinstance(settings, dict)):
+            try:
+                shutil.copy2(self.path, self.path.with_suffix(".corrupt.json"))
+            except OSError:
+                pass
+        self.tasks = [Task.from_dict(t) for t in (tasks if isinstance(tasks, list) else []) if isinstance(t, dict)]
+        self.routines = [Routine.from_dict(r) for r in (routines if isinstance(routines, list) else [])
+                         if isinstance(r, dict)]
+        if isinstance(settings, dict):
+            self.settings.update(settings)
         self._mtime = self.path.stat().st_mtime
         self._baseline = self._state()  # changes from here on are this process's own
 
