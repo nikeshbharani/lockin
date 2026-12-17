@@ -136,6 +136,22 @@ class Fonts:
         self.icon = tkfont.Font(root, family=icons, size=12) if icons else None
 
 
+_VC: dict[str, int] = {}
+
+
+def vc(font: tkfont.Font) -> int:
+    """How far to lift text drawn centred on a point so its letters look centred.
+
+    Tk centres the font's whole line (ascent + descent), and Segoe UI has much more room above its letters
+    than below, so centred text sits low. This centres capital letters instead (cap height ≈ 0.7 em)."""
+    key = str(font)
+    if key not in _VC:
+        asc, desc = font.metrics("ascent"), font.metrics("descent")
+        em = abs(font.actual("size")) * ui.S * 96 / 72
+        _VC[key] = round((asc - desc) / 2 - 0.7 * em / 2)
+    return _VC[key]
+
+
 def clip(text: str, font: tkfont.Font, width: int) -> str:
     if font.measure(text) <= width:
         return text
@@ -341,7 +357,7 @@ class Btn(Control):
         focus = self.focused()
         rrect(self, 0, 0, w, h, px(10), fill, bg, outline=(p.text if self.kind == "primary" else p.accent) if focus else None,
               bw=max(1, px(1.5)))
-        self.create_text(w / 2, h / 2, text=self.text, font=ui.f.bold, fill=fg)
+        self.create_text(w / 2, h / 2 - vc(ui.f.bold), text=self.text, font=ui.f.bold, fill=fg)
 
 
 class Segmented(Control):
@@ -417,9 +433,9 @@ class Segmented(Control):
                 left = cx - (d + px(6) + tw) / 2
                 under = p.accent if on else (mix(track, p.text, .07) if self.hover == i else track)
                 self.create_image(left, h / 2, anchor="w", image=ui.art.disc(d, self.dots[k], under))
-                self.create_text(left + d + px(6), h / 2, text=label, font=self.font, fill=fg, anchor="w")
+                self.create_text(left + d + px(6), h / 2 - vc(self.font), text=label, font=self.font, fill=fg, anchor="w")
             else:
-                self.create_text(cx, h / 2, text=label, font=self.font, fill=fg)
+                self.create_text(cx, h / 2 - vc(self.font), text=label, font=self.font, fill=fg)
 
 
 class Switch(Control):
@@ -488,7 +504,7 @@ class DayPicker(Control):
             x0 = i * cw + px(2)
             rrect(self, x0, 0, x0 + cw - px(4), h, px(10), fill, bg,
                   outline=(p.text if on else p.accent) if focus and i == self.cursor else None, bw=max(1, px(1.5)))
-            self.create_text(x0 + (cw - px(4)) / 2, h / 2, text=n, font=ui.f.small_b,
+            self.create_text(x0 + (cw - px(4)) / 2, h / 2 - vc(ui.f.small_b), text=n, font=ui.f.small_b,
                              fill=p.on_accent if on else p.muted)
 
 
@@ -969,7 +985,7 @@ class Popover:
             y = px(6) + i * self.ih
             if i == self.hover:
                 rrect(cv, px(5), y, self.w - px(5), y + self.ih, px(7), mix(p.surf2, p.text, .08), p.surf2)
-            cv.create_text(px(16), y + self.ih / 2, text=label, anchor="w", font=ui.f.body, fill=color or p.text)
+            cv.create_text(px(16), y + self.ih / 2 - vc(ui.f.body), text=label, anchor="w", font=ui.f.body, fill=color or p.text)
 
     def _click(self, e):
         i = self._at(e.y)
@@ -1497,6 +1513,10 @@ class App:
             self._streak = 0
         self._upcoming_n = len(self.store.upcoming_tasks(today))
         self.render_head()
+        # (the tab strip blends its rounded corners into this colour: keep it in step with the theme and
+        # with the dimming behind a sheet, or the corners show the old colour)
+        for w in (self.tabwrap, self.tabs):
+            w.configure(bg=self.p.bg)
         self.tabs.set(self.view)
         self.render_list()
         self.render_foot()
@@ -1544,17 +1564,18 @@ class App:
                 def badge(px_, py_):
                     cx = min(max(px_, r_b), bw - r_b)
                     return math.hypot(px_ - cx, py_ - r_b) - r_b
-                layers = ([(fill, btn)] if hot or on else []) + [(p.accent, badge)]
-                img = ui.art.raster(("badge", bw, bh, fill if hot or on else None, p.accent, p.bg, ox, oy, size),
+                badge_fill = p.line if p.dark else mix(p.line, p.bg, .2)  # quiet: a count, not an alert
+                layers = ([(fill, btn)] if hot or on else []) + [(badge_fill, badge)]
+                img = ui.art.raster(("badge", bw, bh, fill if hot or on else None, badge_fill, p.bg, ox, oy, size),
                                     bw, bh, p.bg, layers)
                 cv.create_image(bx0, by0, image=img, anchor="nw")
-                cv.create_text(bx0 + bw / 2, by0 + bh / 2, text=label, font=f.tiny, fill=p.on_accent)
+                cv.create_text(bx0 + bw / 2, by0 + bh / 2 - vc(f.tiny), text=label, font=f.tiny, fill=p.muted)
             self._head_btns[key] = (x, y, x + size, y + size)
             x -= size + px(4)
         left_edge = x + size  # the leftmost button
         today = date.today()
         date_text = clip(f"{today:%A}, {today.day} {today:%B}", f.bold, left_edge - mx - px(8))
-        cv.create_text(mx, y + size / 2, text=date_text, font=f.bold, fill=p.muted, anchor="w")
+        cv.create_text(mx, y + size / 2 - vc(f.bold), text=date_text, font=f.bold, fill=p.muted, anchor="w")
 
         # tasks left, big; the streak as a pill on the right of the same line
         tasks = self.store.today_tasks()
@@ -1581,7 +1602,7 @@ class App:
         if streak:
             cv.create_image(tx + px(3), pcy, image=ui.art.disc(px(7), p.accent_hi, pfill))
             tx += px(12)
-        cv.create_text(tx, pcy, text=pill_text, font=f.small_b, fill=p.accent_hi if streak else p.muted, anchor="w")
+        cv.create_text(tx, pcy - vc(f.small_b), text=pill_text, font=f.small_b, fill=p.accent_hi if streak else p.muted, anchor="w")
         sx = mx + f.title.measure(big) + px(10)
         if sx + f.small.measure(small) < px1 - pw - px(10):
             cv.create_text(sx, base + f.small.metrics("descent"), text=small, font=f.small, fill=p.muted, anchor="sw")
@@ -1632,7 +1653,7 @@ class App:
         x1, y0 = W - mx, (H - bh) // 2 - px(2)
         hot = self.foot_hover == "add" and not self.modal
         rrect(cv, x1 - bw, y0, x1, y0 + bh, px(12), p.accent_hi if hot else p.accent, p.bg)
-        cv.create_text(x1 - bw / 2, y0 + bh / 2, text=label, font=f.bold, fill=p.on_accent)
+        cv.create_text(x1 - bw / 2, y0 + bh / 2 - vc(f.bold), text=label, font=f.bold, fill=p.on_accent)
         self._foot_btns = {"add": (x1 - bw, y0, x1, y0 + bh)}
         room = x1 - bw - px(16) - mx
         cy = y0 + bh / 2
@@ -1640,22 +1661,22 @@ class App:
                 "history": "Back  (H or Esc)" if self.view == "history" else "History · the last 30 days  (H)",
                 "upcoming": "Back  (U or Esc)" if self.view == "upcoming" else "Upcoming · tasks for later days  (U)"}
         if self.head_hover in tips:
-            cv.create_text(mx, cy, text=tips[self.head_hover], font=f.small, fill=p.muted, anchor="w")
+            cv.create_text(mx, cy - vc(f.small), text=tips[self.head_hover], font=f.small, fill=p.muted, anchor="w")
         elif self.msg:
             undo_w = f.small_b.measure("Undo") + px(20) if self.msg_undo else 0
             text = clip(self.msg, f.small, room - undo_w)
-            cv.create_text(mx, cy, text=text, font=f.small, fill=p.text, anchor="w")
+            cv.create_text(mx, cy - vc(f.small), text=text, font=f.small, fill=p.text, anchor="w")
             if self.msg_undo:
                 ux = mx + f.small.measure(text) + px(14)
                 uw = f.small_b.measure("Undo") + px(16)
                 if self.foot_hover == "undo":
                     rrect(cv, ux - px(8), cy - px(13), ux - px(8) + uw, cy + px(13), px(8), p.surf2, p.bg)
-                cv.create_text(ux, cy, text="Undo", font=f.small_b, fill=p.accent, anchor="w")
+                cv.create_text(ux, cy - vc(f.small_b), text="Undo", font=f.small_b, fill=p.accent, anchor="w")
                 self._foot_btns["undo"] = (ux - px(8), cy - px(13), ux - px(8) + uw, cy + px(13))
         else:
             hint = "?  Shortcuts"
             fg = p.text if self.foot_hover == "help" else p.faint
-            cv.create_text(mx, cy, text=hint, font=f.small, fill=fg, anchor="w")
+            cv.create_text(mx, cy - vc(f.small), text=hint, font=f.small, fill=fg, anchor="w")
             self._foot_btns["help"] = (mx - px(4), cy - px(12), mx + f.small.measure(hint) + px(4), cy + px(12))
 
     def on_foot_motion(self, e):
@@ -1800,7 +1821,7 @@ class App:
             ph = px(24)
             pfill = mix(fill, p.text, .07)
             rrect(cv, x1 - px(16) - pill_w, cy - ph / 2, x1 - px(16), cy + ph / 2, ph // 2, pfill, fill, tags=tag)
-            cv.create_text(x1 - px(16) - pill_w / 2, cy, text=t.time, font=f.small_b,
+            cv.create_text(x1 - px(16) - pill_w / 2, cy - vc(f.small_b), text=t.time, font=f.small_b,
                            fill=p.faint if t.done else p.text, tags=tag)
         return h
 
@@ -1839,7 +1860,7 @@ class App:
         cv.create_image(x0 + px(26), cy, image=img, tags=tag)
         x = right
         for s, col in reversed(tags_right):
-            cv.create_text(x, cy, text=s, font=f.small, fill=col, anchor="e", tags=tag)
+            cv.create_text(x, cy - vc(f.small), text=s, font=f.small, fill=col, anchor="e", tags=tag)
             x -= f.small.measure(s) + px(14)
         return h
 
@@ -1917,7 +1938,7 @@ class App:
         bw, bh = f.bold.measure(row.right) + px(36), px(38)
         row.hit = (cx - bw / 2, ty, cx + bw / 2, ty + bh)
         rrect(cv, *row.hit, px(10), mix(p.surf2, p.text, .07) if zone == "cta" else p.surf2, p.bg, tags=tag)
-        cv.create_text(cx, ty + bh / 2, text=row.right, font=f.bold, fill=p.text, tags=tag)
+        cv.create_text(cx, ty + bh / 2 - vc(f.bold), text=row.right, font=f.bold, fill=p.text, tags=tag)
         return ty + bh + px(20) - y
 
     # ── mouse ──
@@ -2351,8 +2372,8 @@ class Widget:
         left = [t for t in tasks if not t.done]
         y = px(12)
         hh = px(30)
-        cv.create_text(pad, y + hh / 2, text="LockIN", font=f.bold, fill=p.accent, anchor="w")
-        cv.create_text(pad + f.bold.measure("LockIN") + px(10), y + hh / 2,
+        cv.create_text(pad, y + hh / 2 - vc(f.bold), text="LockIN", font=f.bold, fill=p.accent, anchor="w")
+        cv.create_text(pad + f.bold.measure("LockIN") + px(10), y + hh / 2 - vc(f.small),
                        text=f"{len(tasks) - len(left)}/{len(tasks)} done" if tasks else "", font=f.small,
                        fill=p.muted, anchor="w")
         x = W - pad + px(6)
@@ -2386,10 +2407,10 @@ class Widget:
                             image=ui.art.ring(size, ring, fill, max(1.4, ui.S * 1.7), mix(ring, fill, .45) if hot else None))
             right = W - pad
             if t.time:
-                cv.create_text(right, y + rh / 2, text=t.time, font=f.small, fill=p.muted, anchor="e")
+                cv.create_text(right, y + rh / 2 - vc(f.small), text=t.time, font=f.small, fill=p.muted, anchor="e")
                 right -= f.small.measure(t.time) + px(10)
             tx = pad + size + px(10)
-            cv.create_text(tx, y + rh / 2, text=clip(t.title, f.small, right - tx), font=f.small,
+            cv.create_text(tx, y + rh / 2 - vc(f.small), text=clip(t.title, f.small, right - tx), font=f.small,
                            fill=p.text, anchor="w")
             self.zones.append((0, y, W, y + rh, key))
             y += rh
