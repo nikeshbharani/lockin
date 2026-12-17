@@ -135,7 +135,8 @@ Data: `~/.local/share/lockin/data.json` and the history log `lockin_history.db` 
 
 ## Windows desktop
 
-**Run from source**: install Python 3.10+ from python.org, then double-click `windows/run.bat`.
+**Run from source**: install Python 3.10+ from python.org, then double-click `windows/run.bat`
+(it uses the `pyw` launcher, or `pythonw` from PATH if there's no launcher).
 
 **Build a single .exe**: double-click `windows/build.bat`. It produces `windows/dist/LockIN.exe`.
 
