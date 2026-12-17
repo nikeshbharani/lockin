@@ -418,20 +418,27 @@ class Segmented(Control):
         rrect(self, 0, 0, w, h, px(10), track, bg, outline=p.accent if self.focused() else None, bw=max(1, px(1.5)))
         ins = px(3)
         segw = (w - 2 * ins) / len(self.options)
+        # nothing chosen (e.g. History is open over the tabs): give each option its own
+        # faint pill, so the bar still reads as separate tabs rather than one grey strip
+        loose = self.value not in [k for k, _ in self.options]
+        gap = px(2) if loose else 0
+        idle = mix(track, p.text, .045)
         for i, (k, label) in enumerate(self.options):
             x0 = ins + i * segw
             on = k == self.value
             if on:
                 rrect(self, x0, ins, x0 + segw, h - ins, px(8), p.accent, track)
             elif self.hover == i:
-                rrect(self, x0, ins, x0 + segw, h - ins, px(8), mix(track, p.text, .07), track)
+                rrect(self, x0 + gap, ins, x0 + segw - gap, h - ins, px(8), mix(track, p.text, .1 if loose else .07), track)
+            elif loose:
+                rrect(self, x0 + gap, ins, x0 + segw - gap, h - ins, px(8), idle, track)
             fg = p.on_accent if on else (p.text if self.hover == i else p.muted)
             cx = x0 + segw / 2
             if self.dots:
                 d = px(8)
                 tw = self.font.measure(label)
                 left = cx - (d + px(6) + tw) / 2
-                under = p.accent if on else (mix(track, p.text, .07) if self.hover == i else track)
+                under = p.accent if on else (mix(track, p.text, .07) if self.hover == i else (idle if loose else track))
                 self.create_image(left, h / 2, anchor="w", image=ui.art.disc(d, self.dots[k], under))
                 self.create_text(left + d + px(6), h / 2 - vc(self.font), text=label, font=self.font, fill=fg, anchor="w")
             else:
@@ -1469,6 +1476,8 @@ class App:
         n = absolute if absolute is not None else old + d
         if not self.kb:  # first key press: show where the selection is
             n = old if absolute is None else n
+        elif absolute is None and abs(d) == 1:  # ↑ on the first row goes to the last, ↓ on the last to the first
+            n %= len(sel)
         self.kb = True
         self.sel[self.view] = max(0, min(n, len(sel) - 1))
         self.render_list()
@@ -1558,6 +1567,8 @@ class App:
         self.render()
 
     def toggle_sort(self):
+        if self.view != "today":  # sorting only applies to Today, where its link is
+            return
         new = "time" if self.store.settings.get("sort", "priority") == "priority" else "priority"
         self.store.set_sort(new)
         self.flash(f"Sorted by {new}")

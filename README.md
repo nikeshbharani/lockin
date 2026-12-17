@@ -173,13 +173,13 @@ Data: `~/.local/share/lockin/data.json` and the history log `lockin_history.db` 
 | `Enter` / `e` | edit |
 | `d` / `Delete` | delete (a routine asks first) |
 | `p` | cycle priority |
-| `s` | switch sort: priority ↔ time |
+| `s` | switch sort: priority ↔ time (Today only) |
 | `Ctrl+Z`, `Ctrl+Y` / `Ctrl+Shift+Z` | undo / redo (last 5 changes) |
 | `u` / `h` | Upcoming / History (again or `Esc` goes back) |
 | `r` | Routines (again goes back to Today) |
 | `←` `→`, `Tab` / `Shift+Tab`, `1` / `2` | switch tab |
 | `?` / `F1` | the shortcuts list (again closes it) |
-| `↑↓` / `jk`, `Home`/`End`, `g`/`G` | move |
+| `↑↓` / `jk`, `Home`/`End`, `g`/`G` | move (`↑↓` wrap around at the ends) |
 | `w` | switch to the widget |
 | `Ctrl+,` | settings |
 | `q` / `Ctrl+W`, `Ctrl+Q` | close the window, quit |
