@@ -528,9 +528,70 @@ class Field(tk.Canvas):
         self.entry.bind("<FocusIn>", lambda e: self.draw(), add="+")
         self.entry.bind("<FocusOut>", lambda e: self.draw(), add="+")
         self.var.trace_add("write", lambda *a: self._placeholder())
+        # what Windows text boxes do and Tk's entry doesn't: undo/redo, select all, delete a word
+        self._hist, self._pos, self._last, self._restoring = [value], 0, 0.0, False
+        self.var.trace_add("write", lambda *a: self._record())
+        for seq, fn in (("<Control-z>", self.undo), ("<Control-y>", self.redo), ("<Control-Z>", self._shift_z),
+                        ("<Control-a>", self._select_all), ("<Control-BackSpace>", self._delete_word)):
+            self.entry.bind(seq, lambda e, fn=fn: (fn(e) if fn in (self._shift_z,) else fn(), "break")[1])
 
     def get(self) -> str:
         return self.var.get()
+
+    def _record(self):
+        """Keep the text after each change; typing in one go (no pause, no space) is one undo step."""
+        if self._restoring:
+            return
+        text, now = self.var.get(), time.monotonic()
+        if text == self._hist[self._pos]:
+            return
+        del self._hist[self._pos + 1:]
+        typing_on = self._pos > 0 and now - self._last < 1.0 and not text.endswith(" ") \
+            and abs(len(text) - len(self._hist[self._pos])) == 1
+        if typing_on:
+            self._hist[self._pos] = text
+        else:
+            self._hist.append(text)
+            self._pos += 1
+            self._hist = self._hist[-100:]
+            self._pos = len(self._hist) - 1
+        self._last = now
+
+    def _restore(self, pos):
+        self._pos = pos
+        self._restoring = True
+        self.var.set(self._hist[pos])
+        self._restoring = False
+        self.entry.icursor("end")
+        self.entry.selection_clear()
+        self._last = 0.0  # the next keystroke starts a new step
+
+    def undo(self):
+        if self._pos > 0:
+            self._restore(self._pos - 1)
+
+    def redo(self):
+        if self._pos < len(self._hist) - 1:
+            self._restore(self._pos + 1)
+
+    def _shift_z(self, e):
+        # Ctrl+Shift+Z is redo; a capital Z with Caps Lock on (no Shift) is still undo
+        (self.redo if e.state & 0x1 else self.undo)()
+
+    def _select_all(self):
+        self.entry.select_range(0, "end")
+        self.entry.icursor("end")
+
+    def _delete_word(self):
+        i = self.entry.index("insert")
+        text = self.var.get()
+        j = i
+        while j > 0 and text[j - 1] == " ":
+            j -= 1
+        while j > 0 and text[j - 1] != " ":
+            j -= 1
+        self._last = 0.0
+        self.entry.delete(j, i)
 
     def focus(self):
         self.entry.focus_set()

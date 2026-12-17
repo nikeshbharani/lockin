@@ -185,7 +185,8 @@ Data: `~/.local/share/lockin/data.json` and the history log `lockin_history.db` 
 | `q` / `Ctrl+W`, `Ctrl+Q` | close the window, quit |
 
 In a form: `Tab` moves between fields, `←→` change a choice, `Space` flips a switch or a day, `Enter`
-saves, `Esc` cancels. Dates and times are typed the same way as in the terminal app.
+saves, `Esc` cancels. Text boxes take `Ctrl+Z`/`Ctrl+Y` (undo/redo, a word at a time), `Ctrl+A` and
+`Ctrl+Backspace` like any Windows text box. Dates and times are typed the same way as in the terminal app.
 
 Data: `%APPDATA%\LockIN\data.json` and the history log `lockin_history.db` beside it.
 
