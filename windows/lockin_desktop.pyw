@@ -1131,6 +1131,7 @@ class App:
         self.reminders: list[Reminder] = []
         self.view, self.back = "today", "today"
         self.sel = {v: 0 for v, _ in VIEWS}
+        self.routine_order: list[str] | None = None  # Routines keeps its order while you're on it
         self.kb = False                 # the selection shows once the keyboard is used
         self.rows: list[Row] = []
         self.hover: tuple | None = None  # (row index, zone)
@@ -1451,6 +1452,8 @@ class App:
             self.back = self.view
         self.view = v
         self.tabs.set(v)
+        if v == "routines":
+            self.routine_order = None  # sort afresh: active first, paused last
         self.scroll = self.target = 0
         self.hover = None
         self.render()
@@ -1552,6 +1555,13 @@ class App:
                 rows.append(Row("note", text="Finished tasks show up here, by day."))
         else:
             rs = sorted(self.store.routines, key=lambda r: (not r.active, r.time or "99", r.title.lower()))
+            # Pausing or resuming one doesn't move it (or the selection) while you're on the tab, so Space
+            # twice undoes itself. A new routine re-sorts the list; the order resets when you come back.
+            ids = [r.id for r in rs]
+            if self.routine_order is None or not set(ids) <= set(self.routine_order):
+                self.routine_order = ids
+            pos = {rid: i for i, rid in enumerate(self.routine_order)}
+            rs.sort(key=lambda r: pos[r.id])
             if not rs:
                 rows.append(Row("empty", text="No routines yet",
                                 sub="A routine puts a task on Today on the days you pick,\n"
