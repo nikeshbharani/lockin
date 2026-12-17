@@ -1092,16 +1092,19 @@ class App:
         # a click outside an open sheet or menu only closes it (checked before the click does anything else)
         self.tabs.bind("<Button-1>", lambda e: self._outside_click(e) or self.tabs._click(e))
         r.bind("<Key>", self.on_key)
-        r.bind("<MouseWheel>", self.on_wheel)
+        r.bind("<MouseWheel>", self.on_wheel)  # (where the hook below isn't available)
         r.bind("<Button-4>", lambda e: self.wheel(120))
         r.bind("<Button-5>", lambda e: self.wheel(-120))
         r.bind("<Configure>", self._root_configure)
         r.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.wheel_hook = WheelHook()
 
         self.apply_theme(render=False)
         self._center()
         self.render()
         self.tick()
+        if self.wheel_hook.hook:
+            self.poll_wheel()
         self.root.after(self.THEME_POLL_MS, self.poll_theme)
         self.root.after(200, self.poll_instance)
         if start_widget:
@@ -2054,6 +2057,13 @@ class App:
             return
         self.wheel(e.delta)
 
+    def poll_wheel(self):
+        """Scroll by whatever the wheel hook has gathered since the last look (every 8 ms)."""
+        d = self.wheel_hook.take()
+        if d and not self.modal and not self.popover:
+            self.wheel(d)
+        self.root.after(8, self.poll_wheel)
+
     def wheel(self, delta):
         self.scroll_to(self.target - delta / 120 * px(110))
 
@@ -2457,6 +2467,54 @@ def dpi_aware():
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("LockIN.Desktop")
     except (AttributeError, OSError):
         pass
+
+
+class WheelHook:
+    """The mouse wheel / touchpad, step by step.
+
+    Tk 8.6 on Windows only reports the wheel in whole notches (delta 120): the small steps a touchpad or a
+    free-spinning wheel sends are held back until they add up to a notch, so slow scrolling stalls and then
+    jumps. This hook reads each WM_MOUSEWHEEL as it's taken off the queue, keeps its delta for the app to
+    use, and hides the message from Tk."""
+
+    def __init__(self):
+        self.pending = 0
+        self.hook = None
+        if not IS_WIN:
+            return
+        try:
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            hookproc = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, ctypes.c_size_t, ctypes.c_ssize_t)
+            user32.SetWindowsHookExW.restype = ctypes.c_void_p
+            user32.SetWindowsHookExW.argtypes = [ctypes.c_int, hookproc, ctypes.c_void_p, ctypes.c_ulong]
+            user32.CallNextHookEx.restype = ctypes.c_ssize_t
+            user32.CallNextHookEx.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_size_t, ctypes.c_ssize_t]
+
+            class MSG(ctypes.Structure):
+                _fields_ = [("hwnd", ctypes.c_void_p), ("message", ctypes.c_uint), ("wParam", ctypes.c_size_t),
+                            ("lParam", ctypes.c_ssize_t), ("time", ctypes.c_ulong), ("x", ctypes.c_long),
+                            ("y", ctypes.c_long)]
+
+            def proc(code, wparam, lparam):
+                try:
+                    if code >= 0 and wparam == 1:  # HC_ACTION, PM_REMOVE: the message is being handled now
+                        m = MSG.from_address(lparam)
+                        if m.message == 0x020A:  # WM_MOUSEWHEEL
+                            self.pending += ctypes.c_short((m.wParam >> 16) & 0xFFFF).value
+                            m.message = 0  # WM_NULL: Tk doesn't get it
+                except Exception:  # noqa: BLE001 - never let an error escape into Windows
+                    pass
+                return user32.CallNextHookEx(None, code, wparam, lparam)
+
+            self._proc = hookproc(proc)  # kept alive as long as the hook
+            # WH_GETMESSAGE, for this (the UI) thread only
+            self.hook = user32.SetWindowsHookExW(3, self._proc, None, ctypes.windll.kernel32.GetCurrentThreadId())
+        except (AttributeError, OSError):
+            self.hook = None
+
+    def take(self) -> int:
+        d, self.pending = self.pending, 0
+        return d
 
 
 def system_dark() -> bool:
