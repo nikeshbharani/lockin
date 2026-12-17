@@ -141,18 +141,42 @@ Data: `~/.local/share/lockin/data.json` and the history log `lockin_history.db` 
 **Build a single .exe**: double-click `windows/build.bat`. It produces `windows/dist/LockIN.exe`.
 
 **Use**
-- Type in the box at the top and press **Enter** to add a task for today. Click **+** for priority,
-  time, date and reminder.
-- Click a circle to finish a task, click a task to edit it, right-click for quick actions.
-- **Coming up (N)** under Today's tasks opens the tasks scheduled for later days, by day. Click one to
-  edit or delete it; it joins Today on its day.
-- **Routines** tab: add and edit routines. The **On/Paused** pill pauses one.
-- **Widget** (top right): a small, always-on-top, draggable panel with today's open tasks that you can
-  tick off. Closing the main window switches to the widget so reminders keep working.
-- **Settings → Start with Windows** opens LockIN as the widget when you log in. Turn this on so
-  reminders are never missed.
-- Reminders show a Windows notification plus a popup in the corner with **Mark done**.
-- Shortcuts: `Ctrl+N` new, `Ctrl+1`/`Ctrl+2` switch tabs, `Ctrl+S` switch sort.
+- Four tabs: **Today**, **Upcoming** (tasks given a later date, by day), **History** (the last 30 days,
+  with your completion rate and streak) and **Routines**: the same views as the terminal app.
+- **+ New task** (bottom right, or `A`) opens the form inside the window: name, priority, day, time
+  and reminder. Forms, Settings and confirmations all open inside the window, over the dimmed board.
+- Click anywhere on the left of a task (the circle and around it) to finish it; click the rest of the
+  task to edit it; right-click for quick actions. The little bar at the bottom says what happened, with
+  **Undo**.
+- In History, click a finished task to put it back on Today. In Routines, the switch pauses one.
+- **Widget** (top right): a small, always-on-top, draggable panel with today's open tasks; click one to
+  tick it off. Closing the main window switches to the widget so reminders keep working.
+- **Settings** (gear): theme (**System** follows Windows light/dark; **Black** is pure black for OLED
+  screens), how typed dates are read, close-to-widget and **Start with Windows** (opens LockIN as the
+  widget when you log in; turn this on so reminders are never missed).
+- Reminders show a Windows notification plus a card in the corner with **Mark done**.
+- Only one LockIN runs: starting it again brings the open one to the front.
+
+**Keys** (press `?` in the app for this list)
+
+| Key | Does |
+|---|---|
+| `a` / `n` / `Ctrl+N` | new task (a routine on Routines) |
+| `Space` / `x` | done / not done; pause / resume a routine; reopen from History |
+| `Enter` / `e` | edit |
+| `d` / `Delete` | delete (a routine asks first) |
+| `p` | cycle priority |
+| `s` | switch sort: priority ↔ time |
+| `u` / `Ctrl+Z`, `r` / `Ctrl+Y` | undo / redo (last 5 changes) |
+| `h` / `l` | History / Upcoming (again or `Esc` goes back) |
+| `1`–`4`, `Tab` / `Shift+Tab` | switch tab |
+| `↑↓` / `jk`, `Home`/`End`, `g`/`G` | move |
+| `w` | switch to the widget |
+| `Ctrl+,` | settings |
+| `q` / `Ctrl+W`, `Ctrl+Q` | close (to the widget, if set), quit |
+
+In a form: `Tab` moves between fields, `←→` change a choice, `Space` flips a switch or a day, `Enter`
+saves, `Esc` cancels. Dates and times are typed the same way as in the terminal app.
 
 Data: `%APPDATA%\LockIN\data.json` and the history log `lockin_history.db` beside it.
 
