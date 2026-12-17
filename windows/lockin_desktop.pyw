@@ -833,8 +833,9 @@ class Settings(Sheet):
 
         self.section(body, "Window")
         self.switch_row(body, "Closing the window shows the widget",
-                        "Keeps LockIN running, so reminders always pop up.",
-                        s.get("close_to_widget", True), self._close_to_widget, top=0)
+                        "Off: the X quits LockIN (if the widget is on screen, it stays). "
+                        "On: LockIN keeps running as the widget, so reminders still pop up.",
+                        s.get("close_to_widget", False), self._close_to_widget, top=0)
         self.switch_row(body, "Start with Windows", "Opens as the widget when you log in.",
                         startup_enabled(), self._startup)
 
@@ -1079,8 +1080,8 @@ class App:
         self.foot.bind("<Motion>", self.on_foot_motion)
         self.foot.bind("<Leave>", lambda e: self._set_foot_hover(None))
         self.foot.bind("<Button-1>", self.on_foot_click)
-        for w in (self.head, self.foot, self.tabs):
-            w.bind("<Button-1>", self._outside_click, add="+")
+        # a click outside an open sheet or menu only closes it (checked before the click does anything else)
+        self.tabs.bind("<Button-1>", lambda e: self._outside_click(e) or self.tabs._click(e))
         r.bind("<Key>", self.on_key)
         r.bind("<MouseWheel>", self.on_wheel)
         r.bind("<Button-4>", lambda e: self.wheel(120))
@@ -1173,7 +1174,7 @@ class App:
             self.modal.cv.destroy()
         self.modal = sheet
         self.p = self.theme.dimmed()
-        self.hover = None
+        self.hover = self.head_hover = self.foot_hover = None
         self.root.configure(bg=self.p.bg)
         self.render()
 
@@ -1539,8 +1540,9 @@ class App:
             self.render_foot()
 
     def on_head_click(self, e):
-        if self.modal or self.popover:
+        if self._outside_click(e):
             return
+        self.on_head_motion(e)
         if self.head_hover == "settings":
             Settings(self)
         elif self.head_hover == "widget":
@@ -1595,7 +1597,7 @@ class App:
             self.render_foot()
 
     def on_foot_click(self, e):
-        if self.modal or self.popover:
+        if self._outside_click(e):
             return
         self.on_foot_motion(e)
         if self.foot_hover == "add":
@@ -2142,9 +2144,19 @@ class App:
         self.render()
 
     def on_close(self):
-        if self.store.settings.get("close_to_widget", True):
+        """The window's X. LockIN quits, unless the widget is on screen (you chose it: it stays, and the
+        window just goes away) or Settings says closing should switch to the widget."""
+        if self.widget and self.widget.visible():
+            self.close_popover()
+            self.root.withdraw()
+        elif self.store.settings.get("close_to_widget", False):
             self.show_widget()
         else:
+            self.quit()
+
+    def widget_closed(self):
+        """The widget's X: it goes away. If the window isn't open either, LockIN quits."""
+        if self.root.state() == "withdrawn":
             self.quit()
 
     def quit(self):
@@ -2354,9 +2366,8 @@ class Widget:
                 self.app.toggle(t)
 
     def hide(self):
-        # never leave LockIN with no visible window: hiding the widget brings the main window back
         self.win.withdraw()
-        self.app.show_main()
+        self.app.widget_closed()
 
 
 # ═════════════════════════ OS helpers ═════════════════════════

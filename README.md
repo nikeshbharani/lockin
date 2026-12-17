@@ -150,7 +150,10 @@ Data: `~/.local/share/lockin/data.json` and the history log `lockin_history.db` 
   **Undo**.
 - In History, click a finished task to put it back on Today. In Routines, the switch pauses one.
 - **Widget** (top right): a small, always-on-top, draggable panel with today's open tasks; click one to
-  tick it off. Closing the main window switches to the widget so reminders keep working.
+  tick it off. The main window goes away while the widget is up; **open** on the widget brings it back.
+- **Closing**: the window's X quits LockIN. If the widget is on screen, only the window closes and the
+  widget stays; closing the widget then quits. (Settings can make the X switch to the widget instead,
+  so reminders keep coming.)
 - **Settings** (gear): theme (**System** follows Windows light/dark; **Black** is pure black for OLED
   screens), how typed dates are read, close-to-widget and **Start with Windows** (opens LockIN as the
   widget when you log in; turn this on so reminders are never missed).
@@ -173,7 +176,7 @@ Data: `~/.local/share/lockin/data.json` and the history log `lockin_history.db` 
 | `↑↓` / `jk`, `Home`/`End`, `g`/`G` | move |
 | `w` | switch to the widget |
 | `Ctrl+,` | settings |
-| `q` / `Ctrl+W`, `Ctrl+Q` | close (to the widget, if set), quit |
+| `q` / `Ctrl+W`, `Ctrl+Q` | close the window, quit |
 
 In a form: `Tab` moves between fields, `←→` change a choice, `Space` flips a switch or a day, `Enter`
 saves, `Esc` cancels. Dates and times are typed the same way as in the terminal app.
