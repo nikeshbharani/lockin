@@ -879,15 +879,15 @@ SHORTCUTS = [
     ("Anywhere", [
         ("A  ·  N  ·  Ctrl+N", "New task (a routine on Routines)"),
         ("1  2  3  4", "Today · Upcoming · History · Routines"),
-        ("Tab  ·  Shift+Tab", "Next / previous tab"),
-        ("H  ·  L", "History · Upcoming (again or Esc: back)"),
-        ("U  ·  Ctrl+Z", "Undo (last 5 changes)"),
-        ("R  ·  Ctrl+Y", "Redo"),
+        ("← →  ·  Tab", "Previous / next tab"),
+        ("U  ·  H  ·  R", "Upcoming · History · Routines (again: back)"),
+        ("Ctrl+Z", "Undo (last 5 changes)"),
+        ("Ctrl+Y  ·  Ctrl+Shift+Z", "Redo"),
         ("S", "Sort Today by priority ↔ time"),
         ("W", "Switch to the desktop widget"),
         ("Ctrl+,", "Settings"),
         ("?  ·  F1", "This list"),
-        ("Q  ·  Ctrl+W", "Close (to the widget, if set)"),
+        ("Q  ·  Ctrl+W", "Close the window"),
         ("Ctrl+Q", "Quit LockIN"),
     ]),
     ("On the selected item", [
@@ -2035,10 +2035,10 @@ class App:
                 action()
                 return "break"
             return None
-        if ks in ("Tab", "ISO_Left_Tab"):
+        if ks in ("Tab", "ISO_Left_Tab", "Left", "Right"):
             keys = [k for k, _ in VIEWS]
-            here = self.view
-            self.set_view(keys[(keys.index(here) + (-1 if shift or ks == "ISO_Left_Tab" else 1)) % len(keys)])
+            back = shift or ks in ("ISO_Left_Tab", "Left")
+            self.set_view(keys[(keys.index(self.view) + (-1 if back else 1)) % len(keys)])
             return "break"
         cur = self.current()
         simple = {
@@ -2046,8 +2046,8 @@ class App:
             "1": lambda: self.set_view("today"), "t": lambda: self.set_view("today"),
             "2": lambda: self.set_view("upcoming"), "3": lambda: self.set_view("history"),
             "4": lambda: self.set_view("routines"),
-            "h": lambda: self.toggle_view("history"), "l": lambda: self.toggle_view("upcoming"),
-            "u": lambda: self.undo_redo(False), "r": lambda: self.undo_redo(True),
+            "h": lambda: self.toggle_view("history"), "u": lambda: self.toggle_view("upcoming"),
+            "r": lambda: self.set_view("today" if self.view == "routines" else "routines"),
             "s": self.toggle_sort, "w": self.show_widget, "q": self.on_close,
             "?": lambda: Shortcuts(self), ",": lambda: Settings(self),
             "j": lambda: self.move(1), "k": lambda: self.move(-1),

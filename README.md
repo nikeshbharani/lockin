@@ -170,9 +170,9 @@ Data: `~/.local/share/lockin/data.json` and the history log `lockin_history.db` 
 | `d` / `Delete` | delete (a routine asks first) |
 | `p` | cycle priority |
 | `s` | switch sort: priority ↔ time |
-| `u` / `Ctrl+Z`, `r` / `Ctrl+Y` | undo / redo (last 5 changes) |
-| `h` / `l` | History / Upcoming (again or `Esc` goes back) |
-| `1`–`4`, `Tab` / `Shift+Tab` | switch tab |
+| `Ctrl+Z`, `Ctrl+Y` / `Ctrl+Shift+Z` | undo / redo (last 5 changes) |
+| `u` / `h` / `r` | Upcoming / History / Routines (again goes back; `Esc` too) |
+| `←` `→`, `Tab` / `Shift+Tab`, `1`–`4` | switch tab |
 | `↑↓` / `jk`, `Home`/`End`, `g`/`G` | move |
 | `w` | switch to the widget |
 | `Ctrl+,` | settings |
