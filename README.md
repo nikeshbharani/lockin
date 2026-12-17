@@ -141,8 +141,9 @@ Data: `~/.local/share/lockin/data.json` and the history log `lockin_history.db` 
 **Build a single .exe**: double-click `windows/build.bat`. It produces `windows/dist/LockIN.exe`.
 
 **Use**
-- Four tabs: **Today**, **Upcoming** (tasks given a later date, by day), **History** (the last 30 days,
-  with your completion rate and streak) and **Routines**: the same views as the terminal app.
+- Three tabs: **Today**, **Upcoming** (tasks given a later date, by day) and **Routines**. The clock
+  button at the top opens **History** (the last 30 days, with your completion rate and streak); press
+  it again to go back. The same views as the terminal app.
 - **+ New task** (bottom right, or `A`) opens the form inside the window: name, priority, day, time
   and reminder. Forms, Settings and confirmations all open inside the window, over the dimmed board.
 - Click anywhere on the left of a task (the circle and around it) to finish it; click the rest of the
@@ -171,8 +172,10 @@ Data: `~/.local/share/lockin/data.json` and the history log `lockin_history.db` 
 | `p` | cycle priority |
 | `s` | switch sort: priority ↔ time |
 | `Ctrl+Z`, `Ctrl+Y` / `Ctrl+Shift+Z` | undo / redo (last 5 changes) |
-| `u` / `h` / `r` | Upcoming / History / Routines (again goes back; `Esc` too) |
-| `←` `→`, `Tab` / `Shift+Tab`, `1`–`4` | switch tab |
+| `u` / `r` | Upcoming / Routines (again goes back) |
+| `h` | History (again or `Esc` goes back) |
+| `←` `→`, `Tab` / `Shift+Tab`, `1`–`3` | switch tab |
+| `?` / `F1` | the shortcuts list (again closes it) |
 | `↑↓` / `jk`, `Home`/`End`, `g`/`G` | move |
 | `w` | switch to the widget |
 | `Ctrl+,` | settings |

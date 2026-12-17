@@ -878,15 +878,16 @@ class Settings(Sheet):
 SHORTCUTS = [
     ("Anywhere", [
         ("A  ·  N  ·  Ctrl+N", "New task (a routine on Routines)"),
-        ("1  2  3  4", "Today · Upcoming · History · Routines"),
+        ("1  2  3", "Today · Upcoming · Routines"),
         ("← →  ·  Tab", "Previous / next tab"),
-        ("U  ·  H  ·  R", "Upcoming · History · Routines (again: back)"),
+        ("U  ·  R", "Upcoming · Routines (again: back)"),
+        ("H", "History: the last 30 days (again or Esc: back)"),
         ("Ctrl+Z", "Undo (last 5 changes)"),
         ("Ctrl+Y  ·  Ctrl+Shift+Z", "Redo"),
         ("S", "Sort Today by priority ↔ time"),
         ("W", "Switch to the desktop widget"),
         ("Ctrl+,", "Settings"),
-        ("?  ·  F1", "This list"),
+        ("?  ·  F1", "This list (again: close it)"),
         ("Q  ·  Ctrl+W", "Close the window"),
         ("Ctrl+Q", "Quit LockIN"),
     ]),
@@ -922,6 +923,12 @@ class Shortcuts(Sheet):
                 self.label(grid, what, ui.f.small, p.muted).grid(row=i, column=1, sticky="w", padx=(px(12), 0))
         bar = self.buttons(body)
         Btn(bar, self.pal, "Got it", self.close, "primary").pack(side="right")
+
+    def key(self, e):
+        if e.char == "?" or e.keysym == "F1":  # the key that opened it closes it too
+            self.close()
+            return "break"
+        return super().key(e)
 
 
 class Popover:
@@ -995,7 +1002,8 @@ class Row:
         return self.kind in ("task", "later", "entry", "routine")
 
 
-VIEWS = [("today", "Today"), ("upcoming", "Upcoming"), ("history", "History"), ("routines", "Routines")]
+TABS = [("today", "Today"), ("upcoming", "Upcoming"), ("routines", "Routines")]
+VIEWS = TABS + [("history", "History")]  # History opens from its button in the header, not a tab
 
 
 def day_label(d: date, today: date) -> str:
@@ -1059,7 +1067,7 @@ class App:
         self.head.pack(fill="x")
         self.tabwrap = tk.Frame(r)
         self.tabwrap.pack(fill="x", padx=self.mx, pady=(0, px(10)))
-        self.tabs = Segmented(self.tabwrap, lambda: self.p, VIEWS, "today", self.set_view, height=38,
+        self.tabs = Segmented(self.tabwrap, lambda: self.p, TABS, "today", self.set_view, height=38,
                               focusable=False, font=ui.f.tab)
         self.tabs.pack(fill="x")
         self.foot = tk.Canvas(r, highlightthickness=0, bd=0, takefocus=0, height=px(64))
@@ -1349,7 +1357,8 @@ class App:
         if v == self.view:
             self.tabs.set(v)
             return
-        if v in ("history", "upcoming") and self.view in ("today", "routines"):
+        # where Esc (or the same key again) goes back to: History returns to whichever tab it was opened from
+        if (v == "history" and self.view != "history") or (v == "upcoming" and self.view in ("today", "routines")):
             self.back = self.view
         self.view = v
         self.tabs.set(v)
@@ -1478,7 +1487,7 @@ class App:
     def render(self):
         self.render_head()
         n = len(self.store.upcoming_tasks())
-        self.tabs.set_options([(k, f"{name} {n}" if k == "upcoming" and n else name) for k, name in VIEWS])
+        self.tabs.set_options([(k, f"{name} {n}" if k == "upcoming" and n else name) for k, name in TABS])
         self.tabs.set(self.view)
         self.render_list()
         self.render_foot()
@@ -1493,16 +1502,17 @@ class App:
         mx = self.mx
         y = px(16)
         cv.create_text(mx, y, text="LockIN", font=f.title, fill=p.accent, anchor="nw")
-        # icon buttons: widget, settings
+        # icon buttons, right to left: settings, widget, history (lit while History is open)
         size = px(36)
         self._head_btns = {}
         x = W - mx - size + px(6)
-        for key, glyph, alt in (("settings", "", "⚙"), ("widget", "", "▣")):
+        for key, glyph, alt in (("settings", "", "⚙"), ("widget", "", "▣"), ("history", "", "⟲")):
             hot = self.head_hover == key
-            if hot:
-                rrect(cv, x, y, x + size, y + size, px(10), p.surf2, p.bg)
+            on = key == "history" and self.view == "history"
+            if hot or on:
+                rrect(cv, x, y, x + size, y + size, px(10), mix(p.surf2, p.accent, .25) if on else p.surf2, p.bg)
             cv.create_text(x + size / 2, y + size / 2, text=glyph if f.icon else alt, font=f.icon or f.h,
-                           fill=p.text if hot else p.muted)
+                           fill=p.accent_hi if on else p.text if hot else p.muted)
             self._head_btns[key] = (x, y, x + size, y + size)
             x -= size + px(4)
         today = date.today()
@@ -1547,6 +1557,8 @@ class App:
             Settings(self)
         elif self.head_hover == "widget":
             self.show_widget()
+        elif self.head_hover == "history":
+            self.toggle_view("history")
 
     def render_foot(self):
         cv, p, f = self.foot, self.p, ui.f
@@ -1563,7 +1575,8 @@ class App:
         self._foot_btns = {"add": (x1 - bw, y0, x1, y0 + bh)}
         room = x1 - bw - px(16) - mx
         cy = y0 + bh / 2
-        tips = {"settings": "Settings  (Ctrl+,)", "widget": "Switch to the desktop widget  (W)"}
+        tips = {"settings": "Settings  (Ctrl+,)", "widget": "Switch to the desktop widget  (W)",
+                "history": "Back  (H or Esc)" if self.view == "history" else "History · the last 30 days  (H)"}
         if self.head_hover in tips:
             cv.create_text(mx, cy, text=tips[self.head_hover], font=f.small, fill=p.muted, anchor="w")
         elif self.msg:
@@ -2030,22 +2043,21 @@ class App:
             action = {"n": self.add, "z": lambda: self.undo_redo(shift), "y": lambda: self.undo_redo(True),
                       "comma": lambda: Settings(self), "w": self.on_close, "q": self.quit, "s": self.toggle_sort,
                       "1": lambda: self.set_view("today"), "2": lambda: self.set_view("upcoming"),
-                      "3": lambda: self.set_view("history"), "4": lambda: self.set_view("routines")}.get(low)
+                      "3": lambda: self.set_view("routines")}.get(low)
             if action:
                 action()
                 return "break"
             return None
         if ks in ("Tab", "ISO_Left_Tab", "Left", "Right"):
-            keys = [k for k, _ in VIEWS]
+            keys = [k for k, _ in TABS]
             back = shift or ks in ("ISO_Left_Tab", "Left")
-            self.set_view(keys[(keys.index(self.view) + (-1 if back else 1)) % len(keys)])
+            self.set_view(keys[(keys.index(self.view if self.view in keys else self.back) + (-1 if back else 1)) % len(keys)])
             return "break"
         cur = self.current()
         simple = {
             "a": self.add, "n": self.add, "+": self.add,
             "1": lambda: self.set_view("today"), "t": lambda: self.set_view("today"),
-            "2": lambda: self.set_view("upcoming"), "3": lambda: self.set_view("history"),
-            "4": lambda: self.set_view("routines"),
+            "2": lambda: self.set_view("upcoming"), "3": lambda: self.set_view("routines"),
             "h": lambda: self.toggle_view("history"), "u": lambda: self.toggle_view("upcoming"),
             "r": lambda: self.set_view("today" if self.view == "routines" else "routines"),
             "s": self.toggle_sort, "w": self.show_widget, "q": self.on_close,
