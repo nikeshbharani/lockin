@@ -878,9 +878,9 @@ class Settings(Sheet):
 SHORTCUTS = [
     ("Anywhere", [
         ("A  ·  N  ·  Ctrl+N", "New task (a routine on Routines)"),
-        ("1  2  3", "Today · Upcoming · Routines"),
-        ("← →  ·  Tab", "Previous / next tab"),
-        ("U  ·  R", "Upcoming · Routines (again: back)"),
+        ("1  2  ·  ← →  ·  Tab", "Today · Routines"),
+        ("R", "Routines (again: back to Today)"),
+        ("U", "Upcoming: tasks for later days (again or Esc: back)"),
         ("H", "History: the last 30 days (again or Esc: back)"),
         ("Ctrl+Z", "Undo (last 5 changes)"),
         ("Ctrl+Y  ·  Ctrl+Shift+Z", "Redo"),
@@ -1002,8 +1002,9 @@ class Row:
         return self.kind in ("task", "later", "entry", "routine")
 
 
-TABS = [("today", "Today"), ("upcoming", "Upcoming"), ("routines", "Routines")]
-VIEWS = TABS + [("history", "History")]  # History opens from its button in the header, not a tab
+TABS = [("today", "Today"), ("routines", "Routines")]
+# Upcoming and History open from their buttons in the header, not from tabs
+VIEWS = TABS + [("upcoming", "Upcoming"), ("history", "History")]
 
 
 def day_label(d: date, today: date) -> str:
@@ -1358,7 +1359,8 @@ class App:
             self.tabs.set(v)
             return
         # where Esc (or the same key again) goes back to: History returns to whichever tab it was opened from
-        if (v == "history" and self.view != "history") or (v == "upcoming" and self.view in ("today", "routines")):
+        tabs = [k for k, _ in TABS]
+        if v not in tabs and self.view in tabs:
             self.back = self.view
         self.view = v
         self.tabs.set(v)
@@ -1485,52 +1487,108 @@ class App:
         self.render()
 
     def render(self):
+        today = date.today()
+        try:  # read once per refresh, not on every hover redraw
+            self._streak = self.store.streak(today)
+        except Exception:  # noqa: BLE001 - the header still draws without it
+            self._streak = 0
+        self._upcoming_n = len(self.store.upcoming_tasks(today))
         self.render_head()
-        n = len(self.store.upcoming_tasks())
-        self.tabs.set_options([(k, f"{name} {n}" if k == "upcoming" and n else name) for k, name in TABS])
         self.tabs.set(self.view)
         self.render_list()
         self.render_foot()
         if self.widget and self.widget.visible():
             self.widget.render()
 
+    HEAD_BUTTONS = (("settings", "\uE713", "⚙"), ("widget", "\uE8A7", "▣"), ("history", "\uE81C", "⟲"),
+                    ("upcoming", "\uE787", "▦"))  # right to left
+
     def render_head(self):
+        """Day and date on top (beside the buttons), then how many tasks are left and the streak, then progress."""
         cv, p, f = self.head, self.p, ui.f
         cv.delete("all")
         cv.configure(bg=p.bg)
         W = max(cv.winfo_width(), px(300))
         mx = self.mx
-        y = px(16)
-        cv.create_text(mx, y, text="LockIN", font=f.title, fill=p.accent, anchor="nw")
-        # icon buttons, right to left: settings, widget, history (lit while History is open)
+        y = px(14)
         size = px(36)
+        # icon buttons; History and Upcoming are lit while open, Upcoming has a count badge
         self._head_btns = {}
         x = W - mx - size + px(6)
-        for key, glyph, alt in (("settings", "", "⚙"), ("widget", "", "▣"), ("history", "", "⟲")):
+        for key, glyph, alt in self.HEAD_BUTTONS:
             hot = self.head_hover == key
-            on = key == "history" and self.view == "history"
+            on = key == self.view
+            fill = mix(p.surf2, p.accent, .25) if on else p.surf2 if hot else p.bg
             if hot or on:
-                rrect(cv, x, y, x + size, y + size, px(10), mix(p.surf2, p.accent, .25) if on else p.surf2, p.bg)
+                rrect(cv, x, y, x + size, y + size, px(10), fill, p.bg)
             cv.create_text(x + size / 2, y + size / 2, text=glyph if f.icon else alt, font=f.icon or f.h,
                            fill=p.accent_hi if on else p.text if hot else p.muted)
+            n = getattr(self, "_upcoming_n", 0)
+            if key == "upcoming" and n:
+                label = str(n) if n < 100 else "99+"
+                bh = px(16)
+                bw = max(bh, f.tiny.measure(label) + px(9))
+                bx0, by0 = x + size + px(1) - bw, y - px(3)
+                # one image: the badge over the button's corner (when lit) over the header, so the edges blend
+                r_btn, r_b = px(10), bh / 2
+                ox, oy = x - bx0, y - by0  # the button in the badge's coordinates
+
+                def btn(px_, py_):
+                    qx = max(ox + r_btn - px_, px_ - (ox + size - r_btn), 0)
+                    qy = max(oy + r_btn - py_, py_ - (oy + size - r_btn), 0)
+                    return math.hypot(qx, qy) - r_btn
+
+                def badge(px_, py_):
+                    cx = min(max(px_, r_b), bw - r_b)
+                    return math.hypot(px_ - cx, py_ - r_b) - r_b
+                layers = ([(fill, btn)] if hot or on else []) + [(p.accent, badge)]
+                img = ui.art.raster(("badge", bw, bh, fill if hot or on else None, p.accent, p.bg, ox, oy, size),
+                                    bw, bh, p.bg, layers)
+                cv.create_image(bx0, by0, image=img, anchor="nw")
+                cv.create_text(bx0 + bw / 2, by0 + bh / 2, text=label, font=f.tiny, fill=p.on_accent)
             self._head_btns[key] = (x, y, x + size, y + size)
             x -= size + px(4)
+        left_edge = x + size  # the leftmost button
         today = date.today()
-        ty = y + f.title.metrics("linespace")
-        cv.create_text(mx, ty, text=f"{today:%A}, {today.day} {today:%B}", font=f.body, fill=p.muted, anchor="nw")
+        date_text = clip(f"{today:%A}, {today.day} {today:%B}", f.bold, left_edge - mx - px(8))
+        cv.create_text(mx, y + size / 2, text=date_text, font=f.bold, fill=p.muted, anchor="w")
+
+        # tasks left, big; the streak as a pill on the right of the same line
         tasks = self.store.today_tasks()
         done = sum(t.done for t in tasks)
-        if tasks:
-            all_done = done == len(tasks)
-            cv.create_text(W - mx, ty + f.body.metrics("linespace") / 2,
-                           text="All done · Locked in" if all_done else f"{done} of {len(tasks)} done",
-                           font=f.small_b if all_done else f.small, fill=p.ok if all_done else p.muted, anchor="e")
-        by = ty + f.body.metrics("linespace") + px(12)
+        left = len(tasks) - done
+        if not tasks:
+            big, big_col, small = "Nothing planned", p.text, "Add a task to get going"
+        elif left == 0:
+            big, big_col, small = "All done", p.ok, f"{done} of {len(tasks)} · locked in"
+        else:
+            big, big_col, small = f"{left} task{'s' * (left != 1)} left", p.text, f"{done} of {len(tasks)} done"
+        ty = y + size + px(4)
+        cv.create_text(mx - px(1), ty, text=big, font=f.title, fill=big_col, anchor="nw")
+        base = ty + f.title.metrics("ascent")  # baseline of the big line
+        streak = getattr(self, "_streak", 0)
+        pill_text = f"{streak}-day streak" if streak else "No streak yet"
+        ph = px(28)
+        pw = f.small_b.measure(pill_text) + px(30) + (px(12) if streak else 0)
+        px1 = W - mx
+        pcy = ty + f.title.metrics("linespace") / 2
+        pfill = mix(p.bg, p.accent, .16) if streak else p.surf2
+        rrect(cv, px1 - pw, pcy - ph / 2, px1, pcy + ph / 2, ph // 2, pfill, p.bg)
+        tx = px1 - pw + px(15)
+        if streak:
+            cv.create_image(tx + px(3), pcy, image=ui.art.disc(px(7), p.accent_hi, pfill))
+            tx += px(12)
+        cv.create_text(tx, pcy, text=pill_text, font=f.small_b, fill=p.accent_hi if streak else p.muted, anchor="w")
+        sx = mx + f.title.measure(big) + px(10)
+        if sx + f.small.measure(small) < px1 - pw - px(10):
+            cv.create_text(sx, base + f.small.metrics("descent"), text=small, font=f.small, fill=p.muted, anchor="sw")
+
+        by = ty + f.title.metrics("linespace") + px(10)
         bh = px(6)
         rrect(cv, mx, by, W - mx, by + bh, bh // 2, p.surf2, p.bg)
         if tasks and done:
             fw = max(bh, (W - 2 * mx) * done / len(tasks))
-            rrect(cv, mx, by, mx + fw, by + bh, bh // 2, p.ok if done == len(tasks) else p.accent, p.bg)
+            rrect(cv, mx, by, mx + fw, by + bh, bh // 2, p.ok if left == 0 else p.accent, p.bg)
         h = by + bh + px(16)
         if int(cv["height"]) != h:
             cv.configure(height=h)
@@ -1557,8 +1615,8 @@ class App:
             Settings(self)
         elif self.head_hover == "widget":
             self.show_widget()
-        elif self.head_hover == "history":
-            self.toggle_view("history")
+        elif self.head_hover in ("history", "upcoming"):
+            self.toggle_view(self.head_hover)
 
     def render_foot(self):
         cv, p, f = self.foot, self.p, ui.f
@@ -1576,7 +1634,8 @@ class App:
         room = x1 - bw - px(16) - mx
         cy = y0 + bh / 2
         tips = {"settings": "Settings  (Ctrl+,)", "widget": "Switch to the desktop widget  (W)",
-                "history": "Back  (H or Esc)" if self.view == "history" else "History · the last 30 days  (H)"}
+                "history": "Back  (H or Esc)" if self.view == "history" else "History · the last 30 days  (H)",
+                "upcoming": "Back  (U or Esc)" if self.view == "upcoming" else "Upcoming · tasks for later days  (U)"}
         if self.head_hover in tips:
             cv.create_text(mx, cy, text=tips[self.head_hover], font=f.small, fill=p.muted, anchor="w")
         elif self.msg:
@@ -2042,8 +2101,7 @@ class App:
             low = ks.lower()
             action = {"n": self.add, "z": lambda: self.undo_redo(shift), "y": lambda: self.undo_redo(True),
                       "comma": lambda: Settings(self), "w": self.on_close, "q": self.quit, "s": self.toggle_sort,
-                      "1": lambda: self.set_view("today"), "2": lambda: self.set_view("upcoming"),
-                      "3": lambda: self.set_view("routines")}.get(low)
+                      "1": lambda: self.set_view("today"), "2": lambda: self.set_view("routines")}.get(low)
             if action:
                 action()
                 return "break"
@@ -2057,7 +2115,7 @@ class App:
         simple = {
             "a": self.add, "n": self.add, "+": self.add,
             "1": lambda: self.set_view("today"), "t": lambda: self.set_view("today"),
-            "2": lambda: self.set_view("upcoming"), "3": lambda: self.set_view("routines"),
+            "2": lambda: self.set_view("routines"),
             "h": lambda: self.toggle_view("history"), "u": lambda: self.toggle_view("upcoming"),
             "r": lambda: self.set_view("today" if self.view == "routines" else "routines"),
             "s": self.toggle_sort, "w": self.show_widget, "q": self.on_close,
