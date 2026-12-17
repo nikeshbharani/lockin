@@ -141,7 +141,9 @@ Data: `~/.local/share/lockin/data.json` and the history log `lockin_history.db` 
 **Build a single .exe**: double-click `windows/build.bat`. It produces `windows/dist/LockIN.exe`.
 
 **Use**
-- The top shows the day and date, how many tasks are left today, your streak and a progress bar.
+- The top shows the day and date, how many tasks are to go today, your streak and a progress bar.
+  Finished tasks fold away under **Done · N** (click it to show them). A task's ring colour is its
+  priority; only High is also written out, and Overdue in red.
 - Two tabs: **Today** and **Routines**. Buttons at the top open **Upcoming** (calendar, with a count of
   tasks given a later date, by day) and **History** (clock: the last 30 days, with your completion rate
   and streak); press one again to go back. The same views as the terminal app.

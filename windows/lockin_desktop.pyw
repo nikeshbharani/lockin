@@ -1265,7 +1265,7 @@ class App:
         self.undo.do(f"{'tick' if just else 'untick'} “{title}”", lambda: self.store.toggle(tid))
         left = sum(1 for x in self.store.today_tasks() if not x.done)
         if just:
-            self.flash("All done for today. Locked in. ✓" if left == 0 else f"Done · {left} left", True)
+            self.flash("All done for today. Locked in. ✓" if left == 0 else f"Done · {left} to go", True)
         else:
             self.flash(f"Reopened “{title}”", True)
         self.render()
@@ -1444,8 +1444,11 @@ class App:
                 rows.append(Row("note", text="All done for today. Locked in. ✓", color=p.ok))
             rows += [Row("task", t) for t in open_]
             if done:
-                rows.append(Row("head", text=f"Done  ·  {len(done)}"))
-                rows += [Row("task", t) for t in done]
+                shown = self.store.settings.get("show_done", False)
+                rows.append(Row("head", text=f"Done  ·  {len(done)}", right="Hide  ▴" if shown else "Show  ▾",
+                                action=self.toggle_done, sub="fold"))
+                if shown:
+                    rows += [Row("task", t) for t in done]
         elif self.view == "upcoming":
             days = self.store.upcoming(today)
             if not days:
@@ -1488,6 +1491,10 @@ class App:
             rows.append(Row("note", text=f"{on} active · each adds a task to Today on its days"))
             rows += [Row("routine", r) for r in rs]
         return rows
+
+    def toggle_done(self):
+        self.set_setting("show_done", not self.store.settings.get("show_done", False))
+        self.render()
 
     def toggle_sort(self):
         new = "time" if self.store.settings.get("sort", "priority") == "priority" else "priority"
@@ -1584,9 +1591,9 @@ class App:
         if not tasks:
             big, big_col, small = "Nothing planned", p.text, "Add a task to get going"
         elif left == 0:
-            big, big_col, small = "All done", p.ok, f"{done} of {len(tasks)} · locked in"
+            big, big_col, small = "All done", p.ok, f"{done} done · locked in"
         else:
-            big, big_col, small = f"{left} task{'s' * (left != 1)} left", p.text, f"{done} of {len(tasks)} done"
+            big, big_col, small = f"{left} to go", p.text, f"{done} done" if done else "Let's get going"
         ty = y + size + px(4)
         cv.create_text(mx - px(1), ty, text=big, font=f.title, fill=big_col, anchor="nw")
         base = ty + f.title.metrics("ascent")  # baseline of the big line
@@ -1756,6 +1763,8 @@ class App:
         """lines: [(text or [(text, colour)...], font, colour)] stacked; returns the block's height."""
         cv, top = self.cv, y
         for content, font, color in lines:
+            if not content:  # nothing to say on this line (e.g. no tags): no gap for it either
+                continue
             if isinstance(content, list):
                 cx = x
                 sep = "   ·   "
@@ -1776,7 +1785,8 @@ class App:
     def task_meta(self, t: Task, later: bool):
         p = self.p
         today = date.today().isoformat()
-        meta = [(PRIORITIES[t.priority], p.faint if t.done else p.pri(t.priority))]
+        # the ring's colour already shows the priority: only High is named, so it stands out
+        meta = [("High", p.faint if t.done else p.high)] if t.priority == 1 else []
         if t.date < today and not t.done:
             meta.append(("Overdue", p.high))
         if t.routine_id:
@@ -1840,7 +1850,7 @@ class App:
                                   p.high if e.outcome == "missed" else p.muted))
         rw = sum(f.small.measure(s) for s, _ in tags_right) + px(14) * len(tags_right)
         tx = x0 + px(50)
-        meta = [(PRIORITIES[e.priority], p.pri(e.priority) if done else p.faint)]
+        meta = [("High", p.high if done else p.faint)] if e.priority == 1 else []
         if e.routine:
             meta.append(("Routine", p.muted))
         if e.overdue_days:
@@ -1888,6 +1898,12 @@ class App:
         first = self.rows and self.rows[0] is row
         h = px(34) if first else px(44)
         by = y + h - px(10)
+        if row.sub == "fold":  # the whole line opens/closes the section
+            row.hit = (self.mx, by - px(26), self.W - self.mx, by + px(6))
+            fg =p.text if zone == "action" else p.muted
+            cv.create_text(self.mx + px(4), by, text=row.text, font=f.small_b, fill=fg, anchor="sw", tags=tag)
+            cv.create_text(self.W - self.mx - px(4), by, text=row.right, font=f.small, fill=fg, anchor="se", tags=tag)
+            return h
         cv.create_text(self.mx + px(4), by, text=row.text, font=f.small_b, fill=p.muted, anchor="sw", tags=tag)
         if row.right:
             x1 = self.W - self.mx - px(4)
@@ -1897,7 +1913,8 @@ class App:
                 row.hit = hit
                 if zone == "action":
                     rrect(cv, *hit, px(8), p.surf2, p.bg, tags=tag)
-                cv.create_text(x1 - px(2), by, text=row.right, font=f.small_b, fill=p.accent, anchor="se", tags=tag)
+                cv.create_text(x1 - px(2), by, text=row.right, font=f.small_b,
+                               fill=p.text if zone == "action" else p.muted, anchor="se", tags=tag)
             else:
                 cv.create_text(x1, by, text=row.right, font=f.small, fill=p.faint, anchor="se", tags=tag)
         return h
