@@ -436,6 +436,8 @@ def wrap(i: int, n: int) -> int:
 
 class App:
     TABS = ["Today", "Routines"]
+    TAB_KEYS = {"1": 0, "t": 0, "2": 1}  # straight to a tab
+    TAB_STEPS = {"\t": 1, curses.KEY_RIGHT: 1, curses.KEY_BTAB: -1, curses.KEY_LEFT: -1}  # next/previous, going round
     MSG_SECONDS = 5  # how long a message covers the key hints in the footer
     IDLE_MS = 30_000  # wake up this often to catch midnight / external edits
 
@@ -976,13 +978,14 @@ class App:
         self.msg = ""
         if ch in ("q", "Q"):
             return False
-        if self.tab == 0 and self.view != "today" and ch not in ("\t", curses.KEY_BTAB, "1", "2", "t", "u", "r"):
+        if self.tab == 0 and self.view != "today" and \
+                ch not in self.TAB_KEYS and ch not in self.TAB_STEPS and ch not in ("u", "r"):
             (self.history_key if self.view == "history" else self.upcoming_key)(ch)
             return True
-        if ch in ("\t", curses.KEY_BTAB, "1", "2", "t"):
-            # From History/Upcoming, Tab switches from the tab it was opened from (Esc goes back to that one)
+        if ch in self.TAB_KEYS or ch in self.TAB_STEPS:
+            # From History/Upcoming, Tab and ←→ switch from the tab it was opened from (Esc goes back to that one)
             here = self.back_tab if self.view != "today" else self.tab
-            self.tab = {"1": 0, "t": 0, "2": 1}.get(ch, 1 - here)
+            self.tab = self.TAB_KEYS[ch] if ch in self.TAB_KEYS else wrap(here + self.TAB_STEPS[ch], len(self.TABS))
             self.view, self.back_tab = "today", 0
         elif ch in (curses.KEY_DOWN, "j"):
             self.sel[self.tab] = wrap(self.sel[self.tab] + 1, len(items))

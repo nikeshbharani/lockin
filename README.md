@@ -57,7 +57,7 @@ third, ticked and struck through.
 | `l` | upcoming: tasks for later days | the same (`Esc` comes back here) |
 | `s` | switch sort: priority ↔ time | |
 | `p` | cycle priority | |
-| `Tab` | switch tab | switch tab |
+| `←` / `→`, `Tab` | switch tab | switch tab |
 | `↑↓` / `jk` | move (wraps around at the ends) | the same |
 | `PgUp` / `PgDn` | move a screenful (stops at the ends) | the same |
 | `q` | quit | quit |
