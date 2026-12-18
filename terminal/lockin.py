@@ -438,6 +438,7 @@ class App:
         self.scr, self.store = scr, store
         self.tab = 0
         self.sel = [0, 0]
+        self.routine_order: list[str] | None = None  # Routines keeps its order while you're on it
         self.msg = ""
         self.confirm: tuple[str, callable] | None = None
         self.history = History(store)
@@ -479,8 +480,16 @@ class App:
 
     def items(self):
         if self.tab == 0:
+            self.routine_order = None  # left Routines: sort afresh next time, active first, paused last
             return self.store.today_tasks()
-        return sorted(self.store.routines, key=lambda r: (not r.active, r.time or "99", r.title.lower()))
+        rs = sorted(self.store.routines, key=lambda r: (not r.active, r.time or "99", r.title.lower()))
+        # Pausing or resuming one doesn't move it from under the selection while you're on the tab, so Space
+        # twice undoes itself. A new routine re-sorts the list. (The Windows app does the same.)
+        ids = [r.id for r in rs]
+        if self.routine_order is None or not set(ids) <= set(self.routine_order):
+            self.routine_order = ids
+        pos = {rid: i for i, rid in enumerate(self.routine_order)}
+        return sorted(rs, key=lambda r: pos[r.id])
 
     # ---- drawing ----
     def draw(self) -> None:
