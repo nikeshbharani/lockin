@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from lockin_core import (History, Routine, Store, Task, fmt_stamp, ordinal, parse_date, parse_time,
-                         plan_date, reminder_text, sort_tasks, upcoming_heading)
+                         plan_date, reminder_text, sort_routines, sort_tasks, upcoming_heading)
 import lockin_core
 
 THU = date(2026, 12, 3)   # Thursday
@@ -251,6 +251,29 @@ class TimestampTests(Base):
 
 
 class BoardTests(Base):
+    def test_routine_sorting(self):
+        rs = [Routine("Low early", time="06:00", priority=3), Routine("high untimed", priority=1),
+              Routine("High late", time="21:00", priority=1), Routine("b same", time="08:00", priority=2),
+              Routine("A same", time="08:00", priority=2), Routine("High at 8", time="08:00", priority=1)]
+        by_time = ["Low early", "High at 8", "A same", "b same", "High late", "high untimed"]
+        by_pri = ["High at 8", "High late", "high untimed", "A same", "b same", "Low early"]
+        names = lambda mode: [r.title for r in sort_routines(rs, mode)]
+        self.assertEqual((names("time"), names("priority")), (by_time, by_pri))
+        for r in rs:  # pausing any of them moves nothing
+            r.active = False
+            self.assertEqual((names("time"), names("priority")), (by_time, by_pri))
+
+    def test_routine_sort_setting(self):
+        st = self.store
+        self.assertEqual(st.routine_sort, "time")
+        st.set_routine_sort("priority")
+        self.assertEqual(st.settings["sort"], "priority")
+        st.set_sort("time")  # Today's sort is its own
+        again = Store(st.path)
+        self.assertEqual((again.routine_sort, again.settings["sort"]), ("priority", "time"))
+        st.settings["routine_sort"] = 5  # hand-edited
+        self.assertEqual(st.routine_sort, "time")
+
     def test_sorting(self):
         ts = [Task("low late", priority=3, time="20:00"), Task("high none", priority=1),
               Task("med early", priority=2, time="06:00"), Task("high early", priority=1, time="07:00"),

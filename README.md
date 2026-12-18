@@ -28,6 +28,7 @@ Its tables and every field are described in [docs/history-db.md](docs/history-db
   Unfinished **one-off** tasks carry over and are marked **overdue**.
 - Finished tasks sink to the bottom. Priority sort: High → Medium → Low, then by time.
   Time sort: earliest first, untimed tasks after.
+- Routines sort the same two ways, by time to begin with. A paused routine keeps its place in the list.
 - Editing a routine also updates today's copy if you haven't finished it yet.
 - A task given a later date waits in **Upcoming** and joins the board on its day.
 
@@ -55,7 +56,7 @@ third, ticked and struck through.
 | `u` / `r` | undo / redo | undo / redo |
 | `h` | history: last 30 days | the same (`Esc` comes back here) |
 | `l` | upcoming: tasks for later days | the same (`Esc` comes back here) |
-| `s` | switch sort: priority ↔ time | |
+| `s` | switch sort: priority ↔ time | the same (sorted on its own) |
 | `p` | cycle priority | |
 | `←` / `→`, `Tab` | switch tab | switch tab |
 | `↑↓` / `jk` | move (wraps around at the ends) | the same |
@@ -179,7 +180,7 @@ Data: `~/.local/share/lockin/data.json` and the history log `lockin_history.db` 
 | `Enter` / `e` | edit |
 | `d` / `Delete` | delete (a routine asks first) |
 | `p` | cycle priority |
-| `s` | switch sort: priority ↔ time (Today only) |
+| `s` | switch sort: priority ↔ time (Today and Routines, each on its own) |
 | `Ctrl+Z`, `Ctrl+Y` / `Ctrl+Shift+Z` | undo / redo (last 5 changes) |
 | `u` / `h` | Upcoming / History (again or `Esc` goes back) |
 | `r` | Routines (again goes back to Today) |

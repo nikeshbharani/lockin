@@ -515,6 +515,15 @@ def sort_tasks(tasks: list[Task], mode: str = "priority") -> list[Task]:
     return sorted(tasks, key=key)
 
 
+def sort_routines(routines: list[Routine], mode: str = "time") -> list[Routine]:
+    """'time': earliest first, untimed after, then priority. 'priority': High->Low, then time. Paused ones keep
+    their place among the rest, so pausing or resuming never moves anything."""
+    def key(r: Routine):
+        timed = (0 if r.time else 1, r.time or "")
+        return ((r.priority, *timed) if mode == "priority" else (*timed, r.priority)) + (r.title.lower(), r.id)
+    return sorted(routines, key=key)
+
+
 def default_data_dir() -> Path:
     env = os.environ.get("LOCKIN_HOME")
     if env:
@@ -864,6 +873,19 @@ class Store:
             self.settings.pop("date_order", None)
         else:
             self.settings["date_order"] = order
+        self.save()
+
+    @property
+    def routine_sort(self) -> str:
+        """How Routines is sorted, apart from Today's own "sort" setting: "time" (the default) or "priority"."""
+        return "priority" if self.settings.get("routine_sort") == "priority" else "time"
+
+    def sorted_routines(self) -> list[Routine]:
+        return sort_routines(self.routines, self.routine_sort)
+
+    def set_routine_sort(self, mode: str) -> None:
+        self.reload_if_changed()
+        self.settings["routine_sort"] = mode
         self.save()
 
     def set_sort(self, mode: str) -> None:

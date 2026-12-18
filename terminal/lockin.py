@@ -543,7 +543,6 @@ class App:
         self.scr, self.store = scr, store
         self.tab = 0
         self.sel = [0, 0]
-        self.routine_order: list[str] | None = None  # Routines keeps its order while you're on it
         self.msg = ""
         self.confirm: tuple[str, callable] | None = None
         self.history = History(store)
@@ -582,20 +581,13 @@ class App:
 
     @property
     def sort(self) -> str:
-        return self.store.settings.get("sort", "priority")
+        """The current tab's sort: each has its own."""
+        return self.store.routine_sort if self.tab == 1 else self.store.settings.get("sort", "priority")
 
     def items(self):
         if self.tab == 0:
-            self.routine_order = None  # left Routines: sort afresh next time, active first, paused last
             return self.store.today_tasks()
-        rs = sorted(self.store.routines, key=lambda r: (not r.active, r.time or "99", r.title.lower()))
-        # Pausing or resuming one doesn't move it from under the selection while you're on the tab, so Space
-        # twice undoes itself. A new routine re-sorts the list. (The Windows app does the same.)
-        ids = [r.id for r in rs]
-        if self.routine_order is None or not set(ids) <= set(self.routine_order):
-            self.routine_order = ids
-        pos = {rid: i for i, rid in enumerate(self.routine_order)}
-        return sorted(rs, key=lambda r: pos[r.id])
+        return self.store.sorted_routines()
 
     # ---- drawing ----
     def draw(self) -> None:
@@ -636,7 +628,7 @@ class App:
         elif self.tab == 0 and self.view == "upcoming":
             info = fitting("Upcoming · scheduled for later", "Upcoming")
             put(s, 2, W - len(info) - 2, info, cp(Colors.ACCENT) | curses.A_BOLD)
-        elif self.tab == 0:
+        else:
             name = "Priority" if self.sort == "priority" else "Time"
             info = fitting(f"Sort: {name}", name)
             put(s, 2, W - len(info) - 2, info, cp(Colors.DIM))
@@ -669,7 +661,7 @@ class App:
     HINTS = {
         "today": ["a add", "␣ done", "e edit", "d delete", "u/r undo/redo", "s sort", "h history",
                   "l upcoming", "Tab routines", "? keys", "q quit"],
-        "routines": ["a add", "e edit", "␣ on/off", "d delete", "u/r undo/redo", "h history", "l upcoming",
+        "routines": ["a add", "e edit", "␣ on/off", "d delete", "u/r undo/redo", "s sort", "h history", "l upcoming",
                      "Tab today", "? keys", "q quit"],
         "history": ["↑↓ scroll", "␣ reopen task", "u/r undo/redo", "h/Esc back", "? keys", "q quit"],
         "upcoming": ["↑↓ move", "a add", "e edit", "d delete", "u/r undo/redo", "l/Esc back", "? keys", "q quit"],
@@ -1112,8 +1104,9 @@ class App:
             self.add()
         elif ch in ("h", "l"):  # from Routines too: History and Upcoming show on the Today tab
             self.open_view("history" if ch == "h" else "upcoming")
-        elif ch in ("s",) and self.tab == 0:
-            self.store.set_sort("time" if self.sort == "priority" else "priority")
+        elif ch == "s":
+            (self.store.set_routine_sort if self.tab == 1 else self.store.set_sort)(
+                "time" if self.sort == "priority" else "priority")
             self.msg = f"Sorted by {self.sort}"
         elif ch in ("u", "r"):
             self.undo_redo(redo=ch == "r")
@@ -1494,7 +1487,7 @@ def main(argv=None) -> None:
         elif args.cmd == "routines":
             if not store.routines:
                 print("No routines yet. Example: lockin routine \"One LeetCode problem\" --daily -t 7:00")
-            for rt in store.routines:
+            for rt in store.sorted_routines():
                 print(f"{'●' if rt.active else '○'} {PRI_SHORT[rt.priority]} {rt.title}  —  {rt.describe()}")
         elif args.cmd == "routine":
             tm = parse_time(args.time) if args.time else None

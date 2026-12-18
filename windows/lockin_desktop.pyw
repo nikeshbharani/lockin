@@ -968,7 +968,7 @@ SHORTCUTS = [
         ("H", "History: the last 30 days (again or Esc: back)"),
         ("Ctrl+Z", "Undo (last 5 changes)"),
         ("Ctrl+Y  ·  Ctrl+Shift+Z", "Redo"),
-        ("S", "Sort Today by priority ↔ time"),
+        ("S", "Sort Today or Routines by priority ↔ time"),
         ("W", "Switch to the desktop widget"),
         ("Ctrl+,", "Settings"),
         ("?  ·  F1", "This list (again: close it)"),
@@ -1131,7 +1131,6 @@ class App:
         self.reminders: list[Reminder] = []
         self.view, self.back = "today", "today"
         self.sel = {v: 0 for v, _ in VIEWS}
-        self.routine_order: list[str] | None = None  # Routines keeps its order while you're on it
         self.kb = False                 # the selection shows once the keyboard is used
         self.rows: list[Row] = []
         self.hover: tuple | None = None  # (row index, zone)
@@ -1452,8 +1451,6 @@ class App:
             self.back = self.view
         self.view = v
         self.tabs.set(v)
-        if v == "routines":
-            self.routine_order = None  # sort afresh: active first, paused last
         self.scroll = self.target = 0
         self.hover = None
         self.render()
@@ -1554,21 +1551,16 @@ class App:
             if not any_entries:
                 rows.append(Row("note", text="Finished tasks show up here, by day."))
         else:
-            rs = sorted(self.store.routines, key=lambda r: (not r.active, r.time or "99", r.title.lower()))
-            # Pausing or resuming one doesn't move it (or the selection) while you're on the tab, so Space
-            # twice undoes itself. A new routine re-sorts the list; the order resets when you come back.
-            ids = [r.id for r in rs]
-            if self.routine_order is None or not set(ids) <= set(self.routine_order):
-                self.routine_order = ids
-            pos = {rid: i for i, rid in enumerate(self.routine_order)}
-            rs.sort(key=lambda r: pos[r.id])
+            rs = self.store.sorted_routines()  # pausing one doesn't move it
             if not rs:
                 rows.append(Row("empty", text="No routines yet",
                                 sub="A routine puts a task on Today on the days you pick,\n"
                                     "e.g. “One LeetCode problem” daily at 7:00.", right="+  New routine"))
                 return rows
             on = sum(r.active for r in rs)
-            rows.append(Row("note", text=f"{on} active · each adds a task to Today on its days"))
+            rows.append(Row("head", text=f"Active  ·  {on}", right=f"Sort: {self.store.routine_sort.title()}  ⇅",
+                            action=self.toggle_sort))
+            rows.append(Row("note", text="Each adds a task to Today on its days"))
             rows += [Row("routine", r) for r in rs]
         return rows
 
@@ -1577,10 +1569,14 @@ class App:
         self.render()
 
     def toggle_sort(self):
-        if self.view != "today":  # sorting only applies to Today, where its link is
+        if self.view == "today":  # Today and Routines each have their own sort
+            now, put = self.store.settings.get("sort", "priority"), self.store.set_sort
+        elif self.view == "routines":
+            now, put = self.store.routine_sort, self.store.set_routine_sort
+        else:  # Upcoming and History go by day
             return
-        new = "time" if self.store.settings.get("sort", "priority") == "priority" else "priority"
-        self.store.set_sort(new)
+        new = "time" if now == "priority" else "priority"
+        put(new)
         self.flash(f"Sorted by {new}")
         self.render()
 
