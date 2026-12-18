@@ -76,6 +76,9 @@ whenever it isn't this year's, so a date read differently than you meant stands 
 undo and redo; a task can't be ticked before its day. `l` or `Esc` goes back. `lockin upcoming` prints the
 same in the shell.
 
+The top bar shows your **streak**: days in a row with at least one task finished. It goes up with the day's first
+tick, and a day you haven't finished anything on yet doesn't break it until it's over. Very narrow terminals leave it out.
+
 Undo goes back over your last 5 changes (adds, edits, deletes, ticks, pauses), until you quit or the day ends.
 
 In a form: `↑↓`/`Tab` move between fields, `←→` change a choice, `Space` toggles, `Enter` saves, `Esc` cancels.

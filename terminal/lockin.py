@@ -450,6 +450,7 @@ class App:
         self.confirm: tuple[str, callable] | None = None
         self.history = History(store)
         self.view = "today"          # on the Today tab: "today", "history" (h) or "upcoming" (l), in the list area
+        self.streak_shown = False    # the top bar has the streak (it's left out when there's no room)
         self.back_tab = 0            # the tab History/Upcoming was opened from: closing it goes back there
         self.hist_sel = 0            # History: selected task
         self.hist_scroll = 0         # History: first visible line
@@ -508,12 +509,19 @@ class App:
         put(s, 0, 1, "LockIN", cp(Colors.ACCENT_BAR) | curses.A_BOLD)
         tasks_today = self.store.today_tasks()
         done = sum(t.done for t in tasks_today)
-        prog = f"{done}/{len(tasks_today)} done "
-        for fmt in ("· %A %d %B", "· %a %d %b", ""):  # shorter date when the terminal is narrow
-            if 8 + len(today.strftime(fmt)) + 1 + len(prog) + 1 <= W:
+        prog, streak = f"{done}/{len(tasks_today)} done", self.store.streak(today)
+        # "2/11 done · 6-day streak" on the right. When narrow the date is shortened first, then the streak goes.
+        full, short, tail = today.strftime("· %A %d %B"), today.strftime("· %a %d %b"), f" · {streak}-day streak"
+        for day, end in ((full, tail), (short, tail), (full, ""), (short, ""), ("", "")):
+            at = W - 2 - len(prog + end)
+            if 8 + len(day) + 2 <= at:
                 break
-        put(s, 0, 8, today.strftime(fmt), cp(Colors.BAR))
-        put(s, 0, max(0, W - len(prog) - 1), prog, cp(Colors.OK_BAR) if tasks_today and done == len(tasks_today) else cp(Colors.BAR))
+        at, self.streak_shown = max(0, at), bool(end)
+        put(s, 0, 8, day, cp(Colors.BAR))
+        put(s, 0, at, prog, cp(Colors.OK_BAR) if tasks_today and done == len(tasks_today) else cp(Colors.BAR))
+        if end:
+            put(s, 0, at + len(prog), " · ", cp(Colors.BAR))
+            put(s, 0, at + len(prog) + 3, end[3:], cp(Colors.ACCENT_BAR if streak else Colors.BAR))  # no streak: grey
         x = 1
         for i, name in enumerate(self.TABS):
             label = f" {name} "
@@ -583,7 +591,8 @@ class App:
     def history_lines(self, today: date) -> list[tuple]:
         """The History list as lines: ("summary", text), ("gap",), ("day", label, count), ("task", entry)."""
         days = self.store.history(today)
-        lines: list[tuple] = [("summary", history_summary(days, self.store.streak(today)))]
+        streak = 0 if self.streak_shown else self.store.streak(today)  # don't say it twice on one screen
+        lines: list[tuple] = [("summary", history_summary(days, streak))]
         for rec in days:
             if not rec.entries and not rec.today:
                 continue
