@@ -433,6 +433,100 @@ def validate_routine(v: dict, routine: Routine | None = None, order: str = "dmy"
     return out
 
 
+# The ? sheet: two columns of (heading, [(keys, what they do)]), one under the other when there's no room.
+# Keep it in step with App.handle, history_key, upcoming_key and Form.run.
+SHORTCUTS = [
+    [("Tasks and routines", [("a", "add"), ("Space", "done · routine on/off"), ("Enter  e", "edit"),
+                             ("d", "delete"), ("p", "change priority"), ("s", "sort by priority/time"),
+                             ("u  r", "undo · redo")]),
+     ("Move", [("↑ ↓  j k", "one row"), ("PgUp PgDn", "a screenful"), ("Home End", "first · last (g G)")])],
+    [("Go to", [("← →  Tab", "previous · next tab"), ("1  2", "Today · Routines"), ("h", "History"),
+                ("l", "Upcoming"), ("Esc", "back to the tab"), ("q", "quit")]),
+     ("While typing in a form", [("↑ ↓  Tab", "other fields"), ("Ctrl+W", "delete a word"),
+                                 ("Ctrl+U", "clear the field"), ("Enter", "save"), ("Esc", "cancel")])],
+]
+
+
+class Sheet:
+    """The keyboard shortcuts, over the board until a key closes it."""
+    OPEN = ("?", curses.KEY_F1)
+    COL = 35  # columns one half needs
+
+    def __init__(self):
+        self.top = 0  # first line shown, when they don't all fit
+
+    @staticmethod
+    def lines(groups) -> list[tuple]:
+        """[("head", text), ("key", keys, what), ("gap",), ...]"""
+        out: list[tuple] = []
+        for head, keys in groups:
+            out += ([("gap",)] if out else []) + [("head", head)] + [("key", *k) for k in keys]
+        return out
+
+    def draw(self, scr) -> None:
+        H, W = scr.getmaxyx()
+        wide = W - 4 >= 2 * self.COL + 6
+        cols = [self.lines(c) for c in SHORTCUTS] if wide else [self.lines(sum(SHORTCUTS, []))]
+        n = max(map(len, cols))
+        w = max(1, min(W, (2 * self.COL if wide else self.COL) + 6))
+        h = max(1, min(H, n + 5))
+        rows = max(0, h - 5) or max(0, h - 3)  # a very short terminal gives up the blank lines
+        pad = 2 if h > 5 else 1
+        self.top = max(0, min(self.top, n - rows))
+        win = curses.newwin(h, w, (H - h) // 2, (W - w) // 2)
+        win.bkgd(" ", cp(Colors.BAR))
+        win.erase()
+        put(win, 0, 0, "╭" + "─" * (w - 2) + "╮", cp(Colors.BAR))
+        for y in range(1, h - 1):
+            put(win, y, 0, "│", cp(Colors.BAR))
+            put(win, y, w - 1, "│", cp(Colors.BAR))
+        try:
+            win.addstr(h - 1, 0, "╰" + "─" * (w - 2) + "╯", cp(Colors.BAR))
+        except curses.error:
+            pass  # the bottom-right cell, as in Form.draw
+        put(win, 0, 2, fit(" Keyboard shortcuts ", w - 4), cp(Colors.ACCENT_BAR) | curses.A_BOLD)
+        for i, col in enumerate(cols):
+            x = 3 + i * self.COL
+            for y, ln in enumerate(col[self.top:self.top + rows], pad):
+                if ln[0] == "head":
+                    put(win, y, x, fit(ln[1], w - x - 2), cp(Colors.ACCENT_BAR))
+                elif ln[0] == "key":
+                    put(win, y, x, ln[1], cp(Colors.BAR) | curses.A_BOLD)
+                    put(win, y, x + 11, fit(ln[2], max(0, w - x - 13)), cp(Colors.BAR))
+        more = self.top + rows < n
+        hint = "↑↓ scroll · ? close" if more or self.top else "? or Esc to close"
+        put(win, h - 2, 3, fit(hint, w - 6), cp(Colors.BAR) | curses.A_DIM)
+        if self.top:
+            put(win, pad, w - 3, "▲", cp(Colors.BAR))
+        if more:
+            put(win, pad + rows - 1, w - 3, "▼", cp(Colors.BAR))
+        win.noutrefresh()
+        curses.doupdate()
+
+    def run(self, scr, redraw) -> None:
+        """Until it's closed. `redraw` paints the board behind it (needed when the terminal is resized)."""
+        while True:
+            self.draw(scr)
+            try:
+                ch = scr.get_wch()
+            except curses.error:
+                continue  # the input timeout: no key yet
+            if ch == curses.KEY_RESIZE:
+                redraw()
+            elif ch in self.OPEN or ch in ("\x1b", "q", "Q", " ", "\n", "\r", curses.KEY_ENTER):
+                return
+            elif ch in (curses.KEY_DOWN, "j"):
+                self.top += 1  # draw() keeps it in range
+            elif ch in (curses.KEY_UP, "k"):
+                self.top -= 1
+            elif ch in (curses.KEY_NPAGE, curses.KEY_PPAGE):
+                self.top += 8 if ch == curses.KEY_NPAGE else -8
+            elif ch in (curses.KEY_HOME, "g"):
+                self.top = 0
+            elif ch in (curses.KEY_END, "G"):
+                self.top = 10 ** 6
+
+
 def wrap(i: int, n: int) -> int:
     """Row `i` of a list of `n`, going round at the ends: ↑ on the first row is the last, ↓ on the last the first."""
     return i % n if n else 0
@@ -574,11 +668,11 @@ class App:
     # Footer hints, most useful first: the ones at the end of `drop` go first when the terminal is narrow.
     HINTS = {
         "today": ["a add", "␣ done", "e edit", "d delete", "u/r undo/redo", "s sort", "h history",
-                  "l upcoming", "Tab routines", "q quit"],
+                  "l upcoming", "Tab routines", "? keys", "q quit"],
         "routines": ["a add", "e edit", "␣ on/off", "d delete", "u/r undo/redo", "h history", "l upcoming",
-                     "Tab today", "q quit"],
-        "history": ["↑↓ scroll", "␣ reopen task", "u/r undo/redo", "h/Esc back", "q quit"],
-        "upcoming": ["↑↓ move", "a add", "e edit", "d delete", "u/r undo/redo", "l/Esc back", "q quit"],
+                     "Tab today", "? keys", "q quit"],
+        "history": ["↑↓ scroll", "␣ reopen task", "u/r undo/redo", "h/Esc back", "? keys", "q quit"],
+        "upcoming": ["↑↓ move", "a add", "e edit", "d delete", "u/r undo/redo", "l/Esc back", "? keys", "q quit"],
     }
     DROP = ["↑↓ move", "↑↓ scroll", "e edit", "s sort", "Tab routines", "Tab today", "u/r undo/redo",
             "l upcoming", "h history", "a add", "d delete"]
@@ -991,6 +1085,10 @@ class App:
         self.msg = ""
         if ch in ("q", "Q"):
             return False
+        if ch in Sheet.OPEN:
+            self.draw()  # without the message just cleared
+            Sheet().run(self.scr, self.draw)
+            return True
         if self.tab == 0 and self.view != "today" and \
                 ch not in self.TAB_KEYS and ch not in self.TAB_STEPS and ch not in ("u", "r"):
             (self.history_key if self.view == "history" else self.upcoming_key)(ch)

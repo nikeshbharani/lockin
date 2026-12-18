@@ -44,7 +44,7 @@ lockin                   # open the board
 The Today tab shows open tasks at the top; finished ones move to the **Done** section in the bottom
 third, ticked and struck through.
 
-**Keys** (also shown at the bottom of the screen)
+**Keys** (press `?` in the app for this list; the main ones are at the bottom of the screen)
 
 | Key | Today | Routines |
 |---|---|---|
@@ -60,6 +60,7 @@ third, ticked and struck through.
 | `←` / `→`, `Tab` | switch tab | switch tab |
 | `↑↓` / `jk` | move (wraps around at the ends) | the same |
 | `PgUp` / `PgDn` | move a screenful (stops at the ends) | the same |
+| `?` / `F1` | the shortcuts list (again closes it) | the same |
 | `q` | quit | quit |
 
 **History** (`h` on the Today tab) shows the last 30 days in place of the Today list, newest first: what you
