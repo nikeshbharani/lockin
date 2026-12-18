@@ -59,6 +59,7 @@ third, ticked and struck through.
 | `p` | cycle priority | |
 | `Tab` | switch tab | switch tab |
 | `↑↓` / `jk` | move (wraps around at the ends) | the same |
+| `PgUp` / `PgDn` | move a screenful (stops at the ends) | the same |
 | `q` | quit | quit |
 
 **History** (`h` on the Today tab) shows the last 30 days in place of the Today list, newest first: what you

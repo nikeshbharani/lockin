@@ -801,13 +801,32 @@ class App:
         if start + rows < len(items):
             put(self.scr, bottom - 1, W - 2, "↓", cp(Colors.DIM))
 
+    @staticmethod
+    def done_height(rows: int) -> int:
+        """How many of Today's rows the Done section takes, including its divider line."""
+        return max(2, round(rows * 0.3))
+
+    def page(self, items, down: bool) -> int:
+        """The row PgDn/PgUp goes to on Today or Routines: a screenful on, stopping at the ends. On Today it's
+        a screenful of the section being paged, stopping at its edge first, so no row is jumped unseen."""
+        sel, rows = self.sel[self.tab], self.scr.getmaxyx()[0] - 6
+        first, last = 0, len(items) - 1
+        if self.tab == 0:
+            n_open = sum(not t.done for t in items)
+            done_h = self.done_height(rows)
+            if not down and sel == n_open > 0:
+                return n_open - 1  # up out of Done: the open list was showing its top, so start at its end
+            in_open = sel < n_open - 1 if down else sel < n_open  # at the edge, it's the next section's turn
+            first, last, rows = (0, n_open - 1, rows - done_h) if in_open else (n_open, last, done_h - 1)
+        step = max(1, rows - 1)  # one row stays on screen, to keep your place
+        return max(0, min(sel + step, last) if down else max(sel - step, first))
+
     def draw_today(self, tasks, sel, top, bottom, W, today) -> None:
         """Open tasks get the top ~70%; finished ones sit in a Done section in the bottom ~30%."""
         open_ = [t for t in tasks if not t.done]
         done = [t for t in tasks if t.done]
         rows = bottom - top
-        done_h = max(2, round(rows * 0.3))          # includes the "Done" divider line
-        open_h = rows - done_h
+        open_h = rows - self.done_height(rows)
         row = lambda y, t, selected, W: self.draw_task(y, t, selected, W, today)
         if not tasks:
             empty = "Nothing on today. Press  a  to add a task."
@@ -973,6 +992,8 @@ class App:
             self.sel[self.tab] = 0
         elif ch in (curses.KEY_END, "G"):
             self.sel[self.tab] = len(items) - 1
+        elif ch in (curses.KEY_NPAGE, curses.KEY_PPAGE):
+            self.sel[self.tab] = self.page(items, ch == curses.KEY_NPAGE)
         elif ch in ("a", "n", "+"):
             self.add()
         elif ch in ("h", "l"):  # from Routines too: History and Upcoming show on the Today tab
