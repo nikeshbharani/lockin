@@ -326,6 +326,10 @@ class Form:
                     f.cursor = len(f.value)
                 elif ch == "\x15":  # Ctrl+U clears
                     f.value, f.cursor = "", 0
+                elif ch == "\x17":  # Ctrl+W deletes the word before the cursor, and any spaces after that word
+                    keep = f.value[: f.cursor].rstrip(" ")
+                    keep = keep[: keep.rfind(" ") + 1]
+                    f.value, f.cursor = keep + f.value[f.cursor:], len(keep)
                 elif isinstance(ch, str) and ch.isprintable():
                     f.value = f.value[: f.cursor] + ch + f.value[f.cursor:]
                     f.cursor += 1

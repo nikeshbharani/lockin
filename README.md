@@ -82,6 +82,7 @@ tick, and a day you haven't finished anything on yet doesn't break it until it's
 Undo goes back over your last 5 changes (adds, edits, deletes, ticks, pauses), until you quit or the day ends.
 
 In a form: `↑↓`/`Tab` move between fields, `←→` change a choice, `Space` toggles, `Enter` saves, `Esc` cancels.
+While typing, `Ctrl+W` deletes the last word and `Ctrl+U` clears the field.
 Times can be typed as `7`, `7:30`, `0730`, `19:00` or `7pm`. Dates as `today`, `tomorrow`, `fri`,
 `+3`, `25/12` or `2026-12-25`. A date has to be today or later (and within 5 years): a day that has
 passed is refused, since there's nothing left to plan on it. A day/month without a year means the nearest
