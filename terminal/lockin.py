@@ -429,6 +429,11 @@ def validate_routine(v: dict, routine: Routine | None = None, order: str = "dmy"
     return out
 
 
+def wrap(i: int, n: int) -> int:
+    """Row `i` of a list of `n`, going round at the ends: ↑ on the first row is the last, ↓ on the last the first."""
+    return i % n if n else 0
+
+
 class App:
     TABS = ["Today", "Routines"]
     MSG_SECONDS = 5  # how long a message covers the key hints in the footer
@@ -686,9 +691,9 @@ class App:
         elif ch == "h":
             self.open_view("history")
         elif ch in (curses.KEY_DOWN, "j"):
-            self.up_sel = min(len(tasks) - 1, self.up_sel + 1)
+            self.up_sel = wrap(self.up_sel + 1, len(tasks))
         elif ch in (curses.KEY_UP, "k"):
-            self.up_sel = max(0, self.up_sel - 1)
+            self.up_sel = wrap(self.up_sel - 1, len(tasks))
         elif ch in (curses.KEY_HOME, "g"):
             self.up_sel = 0
         elif ch in (curses.KEY_END, "G"):
@@ -745,9 +750,9 @@ class App:
         elif ch == "l":
             self.open_view("upcoming")
         elif ch in (curses.KEY_DOWN, "j"):
-            self.hist_sel = min(len(tasks) - 1, self.hist_sel + 1)
+            self.hist_sel = wrap(self.hist_sel + 1, len(tasks))
         elif ch in (curses.KEY_UP, "k"):
-            self.hist_sel = max(0, self.hist_sel - 1)
+            self.hist_sel = wrap(self.hist_sel - 1, len(tasks))
         elif ch in (curses.KEY_HOME, "g"):
             self.hist_sel = 0
         elif ch in (curses.KEY_END, "G"):
@@ -961,9 +966,9 @@ class App:
             self.tab = {"1": 0, "t": 0, "2": 1}.get(ch, 1 - here)
             self.view, self.back_tab = "today", 0
         elif ch in (curses.KEY_DOWN, "j"):
-            self.sel[self.tab] = min(len(items) - 1, self.sel[self.tab] + 1)
+            self.sel[self.tab] = wrap(self.sel[self.tab] + 1, len(items))
         elif ch in (curses.KEY_UP, "k"):
-            self.sel[self.tab] = max(0, self.sel[self.tab] - 1)
+            self.sel[self.tab] = wrap(self.sel[self.tab] - 1, len(items))
         elif ch in (curses.KEY_HOME, "g"):
             self.sel[self.tab] = 0
         elif ch in (curses.KEY_END, "G"):
