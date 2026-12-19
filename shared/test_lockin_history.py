@@ -18,7 +18,7 @@ FRI, SAT, SUN, MON = (THU + timedelta(days=n) for n in range(1, 5))
 class Base(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
-        self.path = Path(self.dir.name) / "data.json"
+        self.path = Path(self.dir.name) / "lockin.db"
         self.store = Store(self.path, source="tui")
 
     def tearDown(self):
@@ -103,40 +103,6 @@ class TaskEvents(Base):
             ("settings", "sort", "edited", '{"sort": ["priority", "time"]}'),
             ("settings", "reminders", "reminders_off", None),
             ("app", "tui", "opened", None)])
-
-    def test_a_task_saved_while_the_log_was_locked_is_recovered(self):
-        blocker = sqlite3.connect(self.path.parent / DB_NAME, isolation_level=None)
-        self.store.add_task("Before")                # creates the log
-        blocker.execute("BEGIN IMMEDIATE")
-        self.store.log.close()
-        import lockin_history
-        real = lockin_history.HistoryLog._open
-        lockin_history.HistoryLog._open = lambda s: (lambda db: (db.execute("PRAGMA busy_timeout = 0"), db)[1])(real(s))
-        try:
-            lost = self.store.add_task("Saved while locked")
-        finally:
-            lockin_history.HistoryLog._open = real
-        blocker.execute("ROLLBACK")
-        blocker.close()
-        self.assertEqual(self.events(lost.id), [])   # the log missed it...
-        self.store.log.close()
-        self.store.add_task("Later")                 # ...and the next save puts it right
-        rows = self.db().execute("SELECT action, source, changes FROM events WHERE entity_id = ?", (lost.id,)).fetchall()
-        self.assertEqual([(r[0], r[1]) for r in rows], [("created", "system")])
-        self.assertTrue(json.loads(rows[0][2])["recovered"])
-        self.assertEqual(self.task_row(lost.id)["title"], "Saved while locked")
-
-    def test_a_damaged_log_is_moved_aside(self):
-        (self.path.parent / DB_NAME).write_bytes(b"this is not a database" * 100)
-        t = self.store.add_task("Recorded anyway")
-        self.assertEqual(self.events(t.id), [("created", "tui")])
-        self.assertEqual(len(list(self.path.parent.glob("lockin_history.corrupt-*.db"))), 1)
-
-    def test_a_broken_log_never_breaks_saving(self):
-        (self.path.parent / DB_NAME).mkdir()  # can't be opened as a database
-        self.store.add_task("Still saved")
-        self.assertEqual([t.title for t in Store(self.path).tasks], ["Still saved"])
-        self.assertTrue((self.path.parent / "lockin_history_errors.log").read_text())
 
 
 class Routines(Base):
@@ -260,6 +226,23 @@ class DayClose(Base):
         self.assertEqual(sorted(actions), ["carried", "missed"])  # nothing recorded twice
         self.assertTrue(copies)
 
+    def test_a_day_closing_three_times(self):
+        """Clock set back twice: the routine's copies each left a row, and the last one gets done."""
+        r = self.routine("Meditate", repeat="daily")
+        copy = lambda: Task(title="Meditate", date=THU.isoformat(), routine_id=r.id)  # noqa: E731
+        a, b = copy(), copy()
+        self.store.refresh_day(THU)
+        self.store.tasks = [a, b]
+        self.store.save()
+        self.store.refresh_day(FRI)                  # both recorded as missed
+        self.store.refresh_day(THU)
+        b.done, b.done_on = True, THU.isoformat()
+        self.store.tasks = [b]                       # one came back and was done
+        self.store.save()
+        self.store.refresh_day(FRI)
+        self.assertEqual([(d[1], d[3]) for d in self.days(THU)], [(b.id, "done")])
+        self.assertFalse((self.path.parent / "lockin_errors.log").exists())
+
     def test_nothing_to_close_takes_no_write_lock(self):
         self.store.refresh_day(THU)
         blocker = sqlite3.connect(self.path.parent / DB_NAME, timeout=0)
@@ -267,7 +250,7 @@ class DayClose(Base):
         self.store.log.close()
         self.store.log._db = None
         self.store.refresh_day(THU)                  # same day: must not wait for (or need) the lock
-        self.assertFalse((self.path.parent / "lockin_history_errors.log").exists())
+        self.assertFalse((self.path.parent / "lockin_errors.log").exists())
         blocker.execute("ROLLBACK")
         blocker.close()
 
@@ -285,38 +268,12 @@ class DayClose(Base):
         self.assertEqual(last.fetchone()[0], '{"reason": "routine deleted"}')
 
 
-class FirstRun(unittest.TestCase):
-    def test_existing_data_is_taken_in(self):
-        with tempfile.TemporaryDirectory() as d:
-            path = Path(d) / "data.json"
-            old = Store(path)
-            old.log.path = Path(d) / "elsewhere.db"  # pretend: an install from before the history log
-            old.log.errors = Path(d) / "x.log"
-            old.routines.append(Routine(title="LeetCode", created="2026-11-01T08:00:00"))
-            old.tasks.append(Task(title="Old done", date="2026-11-20", done=True, done_on="2026-11-21",
-                                  created="2026-11-19T10:00:00"))
-            old.tasks.append(Task(title="Open", date="2026-12-01"))
-            old.save()
-            old.log.close()
-            s = Store(path, source="cli")
-            s.refresh_day(THU)
-            db = sqlite3.connect(Path(d) / DB_NAME)
-            rows = db.execute("SELECT title, created_via, done_at FROM tasks WHERE kind = 'task' ORDER BY title").fetchall()
-            self.assertEqual(rows, [("Old done", "import", "2026-11-21"), ("Open", "import", None)])
-            self.assertEqual(db.execute("SELECT day, outcome FROM task_days").fetchall(), [("2026-11-21", "done")])
-            meta = dict(db.execute("SELECT key, value FROM meta").fetchall())
-            self.assertEqual((meta["recording_since"], meta["board_day"]), ("2026-12-03", "2026-12-03"))
-            self.assertEqual(meta["schema_version"], "1")
-            db.close()
-            s.log.close()
-
-
 class YearAndExport(Base):
     def test_backup_includes_the_last_day_of_the_year(self):
         self.store.refresh_day(date(2026, 12, 31))
         self.store.add_task("New Year's Eve", date="2026-12-31")
         self.store.refresh_day(date(2027, 1, 1))
-        backup = sqlite3.connect(self.path.parent / "lockin_history-2026.db")
+        backup = sqlite3.connect(self.path.parent / "lockin-2026.db")
         self.assertEqual(backup.execute("SELECT day, outcome FROM task_days").fetchall(), [("2026-12-31", "carried")])
         self.assertEqual(backup.execute("SELECT value FROM meta WHERE key = 'year'").fetchone(), ("2026",))
         backup.close()
@@ -326,7 +283,7 @@ class YearAndExport(Base):
         log = self.store.log
         log.yearly_backup(date(2026, 6, 1))           # same year: nothing
         copy = log.yearly_backup(date(2027, 1, 1))
-        self.assertEqual(copy.name, "lockin_history-2026.db")
+        self.assertEqual(copy.name, "lockin-2026.db")
         backup = sqlite3.connect(copy)
         self.assertEqual(backup.execute("SELECT title FROM tasks").fetchall(), [("Last year's task",)])
         backup.close()
@@ -336,11 +293,11 @@ class YearAndExport(Base):
         t = self.store.add_task("A")
         self.store.toggle(t.id)
         out = self.store.log.export()
-        self.assertEqual(set(out), {"meta", "events", "tasks", "routines", "goals", "task_days"})
+        self.assertEqual(set(out), {"meta", "events", "tasks", "routines", "settings", "goals", "task_days"})
         self.assertEqual([e["action"] for e in out["events"]], ["created", "done"])
         self.assertEqual(self.store.log.export(year=1999)["events"], [])
         files = self.store.log.export_csv(Path(self.dir.name) / "csv")
-        self.assertEqual(len(files), 6)
+        self.assertEqual(len(files), 7)
         self.assertTrue((Path(self.dir.name) / "csv" / "tasks.csv").read_text().startswith("id,title"))
 
 
@@ -394,20 +351,6 @@ class HistoryView(Base):
         self.assertEqual((sat.done, sat.total, sat.estimated), (0, 1, True))
         self.assertEqual((sat.entries[0].outcome, sat.entries[0].task_id), ("missed", None))
 
-    def test_before_recording_only_done_counts(self):
-        with tempfile.TemporaryDirectory() as d:
-            path = Path(d) / "data.json"
-            old = Store(path)
-            old.log.path = Path(d) / "elsewhere.db"                    # an install from before the log
-            old.tasks.append(Task(title="Done before", date="2026-12-01", done=True, done_on="2026-12-02"))
-            old.save()
-            old.log.close()
-            s = Store(path)
-            s.refresh_day(THU)                                         # recording starts: the task is imported
-            rec = self.day(s.history(THU), date(2026, 12, 2))
-            self.assertEqual((rec.done, rec.total, [e.title for e in rec.entries]), (1, None, ["Done before"]))
-            s.log.close()
-
     def test_last_30_days_only(self):
         for back in (30, 29):
             d = MON + timedelta(days=30) - timedelta(days=back)
@@ -424,16 +367,6 @@ class HistoryView(Base):
         self.store.refresh_day(SAT)
         self.assertEqual([r.day for r in self.store.history(SAT) if r.entries], [])
 
-    def test_unreadable_log_falls_back_to_the_board(self):
-        t = self.store.add_task("Done Thursday", date=THU.isoformat())
-        self.tick(t, THU)
-        self.store.log.close()
-        (self.path.parent / DB_NAME).unlink()
-        (self.path.parent / DB_NAME).mkdir()                            # can't be opened as a database
-        thu = self.day(self.store.history(FRI), THU)
-        self.assertEqual((thu.done, thu.total, [e.title for e in thu.entries]), (1, None, ["Done Thursday"]))
-        self.assertTrue((self.path.parent / "lockin_history_errors.log").exists())
-
     def test_streak_counts_logged_days(self):
         for d in (THU, FRI, SAT):
             self.store.refresh_day(d)
@@ -443,23 +376,15 @@ class HistoryView(Base):
         self.assertEqual(self.store.streak(SUN), 3)                      # nothing yet today: still counts
         self.assertEqual(self.store.streak(SUN + timedelta(days=2)), 0)
 
-    def test_old_done_tasks_without_done_on_use_their_date(self):
-        self.store.tasks.append(Task(title="Legacy", date=WED.isoformat(), done=True))
-        self.store.save()
-        self.store.log.close()
-        (self.path.parent / DB_NAME).unlink()
-        (self.path.parent / DB_NAME).mkdir()
-        self.assertEqual([r.day for r in self.store.history(THU) if not r.today], [WED])
-
 
 class RandomUse(unittest.TestCase):
-    """40 days of random use by the board and the timer at once. After each day closes, the history
-    log must agree with data.json and with what was on that day's board."""
+    """40 days of random use by the board and the timer at once. After each day closes, the
+    record must agree with the board and with what was on it that day."""
 
     def run_days(self, seed):
         rnd = random.Random(seed)
         with tempfile.TemporaryDirectory() as d:
-            path = Path(d) / "data.json"
+            path = Path(d) / "lockin.db"
             board, timer = Store(path, source="tui"), Store(path, source="timer")
             day = date(2026, 3, 1)
             board.refresh_day(day)
@@ -504,7 +429,7 @@ class RandomUse(unittest.TestCase):
     def check(self, path, board_tasks, last_closed):
         db = sqlite3.connect(path.parent / DB_NAME)
         try:
-            self.assertFalse((path.parent / "lockin_history_errors.log").exists())
+            self.assertFalse((path.parent / "lockin_errors.log").exists())
             now = Store(path)
             now.log.close()
             rows = {r[0]: r for r in db.execute("SELECT id, done_at, deleted_at FROM tasks")}

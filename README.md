@@ -13,12 +13,11 @@ A simple daily checklist with routines. Open it and you see **today's tasks, in 
 | Linux terminal | `terminal/` | Python 3 + curses (standard library only) |
 | Windows desktop | `windows/` | Python 3 + Tkinter, built to a single `.exe` |
 
-Both apps share the same core (`shared/lockin_core.py`) and the same JSON data format, so a data file
-can be copied between machines. An Android version is planned.
-
-Everything that happens (tasks added, edited, ticked, missed, deleted; routines paused; and more) is also
-recorded in a history log, `lockin_history.db`, next to the data file. It feeds History and future insights.
-Its tables and every field are described in [docs/history-db.md](docs/history-db.md).
+Both apps share the same core (`shared/lockin_core.py`) and keep everything in one SQLite database, `lockin.db`:
+your board, routines and settings, and a record of everything that happens (tasks added, edited, ticked, missed,
+deleted; routines paused; and more), which feeds History and future insights. Its tables and every field are
+described in [docs/history-db.md](docs/history-db.md). The file is the same on Linux and Windows.
+An Android version is planned.
 
 ## How the board works
 
@@ -67,8 +66,8 @@ third, ticked and struck through.
 **History** (`h` on the Today tab) shows the last 30 days in place of the Today list, newest first: what you
 finished each day (`[✓]`), what you missed (`[✗]`, a routine's task left undone) and what moved on unfinished
 (`[→]`), with "4 of 6 done" per day, your completion rate and your streak. Days LockIN wasn't running (laptop
-off) are filled in from your routines and marked *estimated*. It reads the history log, so it only knows
-misses from the day the log started; before that it shows how many were done. `Space` on a finished task reopens it
+off) are filled in from your routines and marked *estimated*. It only knows
+misses from the day LockIN started recording; before that it shows how many were done. `Space` on a finished task reopens it
 (it asks first): it goes back on Today, unticked. `h` or `Esc` goes back to Today. `lockin history` prints the same in the shell.
 
 **Upcoming** (`l` on the Today tab) is the other way: tasks you've given a later date, grouped by day, soonest
@@ -111,7 +110,7 @@ lockin routine "Long run" --weekends -t 8am
 lockin routine "Gym" --days mon,wed,fri -t 6:30
 lockin routine "Dentist" --on 2026-12-18 -t 14:00
 lockin routines
-lockin export > history.json                          # the history log as JSON (--csv FOLDER for CSV files)
+lockin export > history.json                          # everything in the database as JSON (--csv FOLDER for CSV files)
 lockin history                                        # what you finished in the last 30 days
 lockin upcoming                                       # tasks scheduled for later days
 lockin date-order dmy                                 # read 5/12 as 5 Dec; mdy reads it as May 12; auto = region
@@ -137,8 +136,7 @@ laptop was asleep or off is skipped, not sent late.
 }
 ```
 
-Data: `~/.local/share/lockin/data.json` and the history log `lockin_history.db` beside it
-(set `LOCKIN_HOME` to use another folder).
+Data: `~/.local/share/lockin/lockin.db` (set `LOCKIN_HOME` to use another folder). See [Your data](#your-data).
 
 ## Windows desktop
 
@@ -195,7 +193,23 @@ In a form: `Tab` moves between fields, `←→` change a choice, `Space` flips a
 saves, `Esc` cancels. Text boxes take `Ctrl+Z`/`Ctrl+Y` (undo/redo, a word at a time), `Ctrl+A` and
 `Ctrl+Backspace` like any Windows text box. Dates and times are typed the same way as in the terminal app.
 
-Data: `%APPDATA%\LockIN\data.json` and the history log `lockin_history.db` beside it.
+Data: `%APPDATA%\LockIN\lockin.db`. See [Your data](#your-data).
+
+## Your data
+
+Everything is in `lockin.db`. Beside it:
+
+- `lockin.backup.db`: a copy made before each day's first change, replacing the last one. If `lockin.db` is ever
+  damaged or missing, LockIN says so and asks before restoring it. The damaged file is kept.
+- `lockin-2026.db`: a copy of the record as that year ended.
+
+**Updating from a version that used `data.json`:** quit LockIN first, then update. The first start moves `data.json`
+and `lockin_history.db` into `lockin.db` and keeps both under new names (`...before-lockin-db-...`). You can delete
+those once you're happy. If `data.json` is damaged, LockIN offers to rebuild the board from the history instead.
+
+**Another computer:** quit LockIN on both (on Linux also `lockin remove-timer`, then `lockin install-timer` after), then
+copy `lockin.db`. It replaces what's there; it doesn't merge. Don't keep it in a synced folder that two computers
+use at once. A database from a newer LockIN is refused, not changed: update LockIN there too.
 
 ---
 
@@ -205,7 +219,7 @@ Data: `%APPDATA%\LockIN\data.json` and the history log `lockin_history.db` besid
 cd shared && python3 -m unittest -v
 ```
 
-`test_lockin_core` covers parsing, every repeat rule, once-per-day spawning, delete-stays-deleted, carry-over,
-sorting, reminders and undo. `test_lockin_history` covers the history log: events for every kind of change,
-closing a day (done, missed, carried, paused), estimated days, the first-run import, several processes at
-once, the yearly backup and export.
+`test_lockin_storage` covers `lockin.db` itself: the move from `data.json`, damage and restoring, backups, failed saves
+and several processes at once. `test_lockin_core` covers parsing, every repeat rule, once-per-day spawning, delete-stays-deleted, carry-over,
+sorting, reminders and undo. `test_lockin_history` covers the record: events for every kind of change,
+closing a day (done, missed, carried, paused), estimated days, the yearly backup and export.

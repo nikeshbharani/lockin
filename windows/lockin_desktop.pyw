@@ -22,6 +22,7 @@ import threading
 import time
 import tkinter as tk
 import tkinter.font as tkfont
+import tkinter.messagebox as messagebox
 import types
 from dataclasses import dataclass, fields, replace
 from datetime import date, timedelta
@@ -37,6 +38,7 @@ from lockin_core import (DAY_NAMES, PRIORITIES, DayEntry, DayRecord, Routine, St
                          date_example, default_data_dir, fmt_stamp, parse_time, plan_date, reminder_text,
                          upcoming_heading)
 from lockin_core import History as UndoHistory  # noqa: E402
+from lockin_history import Damaged, NewerVersion, StorageError  # noqa: E402
 
 IS_WIN = sys.platform.startswith("win")
 
@@ -1106,18 +1108,43 @@ def day_count(rec: DayRecord) -> str:
     return text + (" · estimated" if rec.estimated else "")
 
 
+def open_store(root: tk.Tk) -> Store:
+    """The saved tasks. If they can't be loaded, ask what to do; SystemExit if the user leaves it as it is."""
+    while True:
+        try:
+            store = Store(source="desktop")
+            store.refresh_day()
+            return store
+        except Damaged as e:
+            if e.offer:
+                ask, act = f"They can be restored from {e.offer}.\n\nRestore them?", e.restore
+            else:
+                ask, act = "There's nothing to restore them from.\n\nStart with an empty board?", e.start_empty
+            if not messagebox.askyesno("LockIN", f"Couldn't load your tasks: {e}.\n\n{ask}\n\n"
+                                       "No closes LockIN and leaves everything as it is.", icon="warning", parent=root):
+                raise SystemExit from None
+            try:
+                act()
+            except StorageError as err:
+                messagebox.showerror("LockIN", str(err), parent=root)
+        except StorageError as e:
+            messagebox.showerror("LockIN", str(e), parent=root)
+            raise SystemExit from None
+
+
 class App:
     MSG_MS = 5000
     THEME_POLL_MS = 3000
+    _asking = False  # open_store is asking about a damaged file
 
     def __init__(self, start_widget=False, instance: "SingleInstance | None" = None):
         self.instance = instance
-        self.store = Store(source="desktop")
-        self.store.refresh_day()
-        self.undo = UndoHistory(self.store)
-        self.day = date.today()
         self.root = tk.Tk()
         self.root.withdraw()
+        self.store = open_store(self.root)
+        self.undo = UndoHistory(self.store)
+        self.day = date.today()
+        self.root.report_callback_exception = self.callback_error
         ui.S = self.root.winfo_fpixels("1i") / 96
         ui.f = Fonts(self.root)
         ui.art = Art(self.root)
@@ -1259,9 +1286,7 @@ class App:
             self.root.after(200, self.poll_instance)
 
     def set_setting(self, key, value):
-        self.store.reload_if_changed()
-        self.store.settings[key] = value
-        self.store.save()
+        self.store.set_setting(key, value)
 
     # ── modal sheets and menus ──
     def open_modal(self, sheet):
@@ -1300,6 +1325,27 @@ class App:
         if e.widget is self.root and self.modal:
             self.modal.layout()
 
+    def callback_error(self, kind, e, tb):
+        """Something couldn't be saved or read (disk full, file damaged): say so; the board shows what is saved."""
+        if not isinstance(e, StorageError):
+            sys.excepthook(kind, e, tb)
+            return
+        if isinstance(e, (Damaged, NewerVersion)):
+            if self._asking:
+                return  # the question is already on screen; timers go on behind it
+            self._asking = True
+            try:
+                self.store = open_store(self.root)
+                self.undo = UndoHistory(self.store)
+            except SystemExit:
+                self.quit()
+                return
+            finally:
+                self._asking = False
+        else:
+            self.flash(str(e))
+        self.render()
+
     # ── messages ──
     def flash(self, text, undo=False):
         self.msg, self.msg_undo = text, undo
@@ -1315,9 +1361,9 @@ class App:
     # ── data actions (all through undo, like the terminal app) ──
     def check_day(self):
         if date.today() != self.day:
+            self.store.refresh_day()  # first: if it can't be saved, the next check tries again
             self.day = date.today()
             self.undo.clear()
-            self.store.refresh_day()
 
     def do(self, label, action, msg=None, undo=True):
         self.check_day()
@@ -2304,9 +2350,9 @@ class App:
         try:
             changed = self.store.reload_if_changed()
             if date.today() != self.day:
+                self.store.refresh_day()
                 self.day = date.today()
                 self.undo.clear()
-                self.store.refresh_day()
                 changed = True
             due = self.store.due_reminders()
             if due:
@@ -2361,6 +2407,8 @@ class App:
 
     def run(self):
         self.store.record("app", "desktop", "opened")
+        if self.store.log.notice:
+            self.flash(self.store.log.notice)
         try:
             self.root.mainloop()
         finally:

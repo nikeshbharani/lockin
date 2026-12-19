@@ -37,7 +37,8 @@ for p in (HERE, HERE.parent / "shared"):
 
 from lockin_core import (DAY_NAMES, PRIORITIES, REPEAT_LABELS, REPEATS, DayEntry, DayRecord, History,  # noqa: E402
                          Routine, Store, Task, date_example, fmt_stamp, parse_time, plan_date,
-                         reminder_text, upcoming_heading, ORDER_NAMES, detect_date_order)
+                         reminder_text, upcoming_heading, ORDER_NAMES, default_data_dir, detect_date_order)
+from lockin_history import Damaged, NewerVersion, StorageError  # noqa: E402
 
 PRI_SHORT = {1: "!!!", 2: "!! ", 3: "!  "}
 PRI_ARG = {"high": 1, "h": 1, "1": 1, "medium": 2, "med": 2, "m": 2, "2": 2, "low": 3, "l": 3, "3": 3}
@@ -576,7 +577,7 @@ class App:
 
     @msg.setter
     def msg(self, text: str) -> None:
-        self._msg = text
+        self._msg, self.msg_bad = text, False
         self._msg_until = time.monotonic() + self.MSG_SECONDS
 
     @property
@@ -651,7 +652,7 @@ class App:
         if self.confirm:
             put(s, H - 1, 1, self.confirm[0] + "  (y/n)", cp(Colors.HIGH) | curses.A_BOLD)
         elif self.msg:
-            put(s, H - 1, 1, self.msg, cp(Colors.OK))
+            put(s, H - 1, 1, self.msg, cp(Colors.HIGH) | curses.A_BOLD if self.msg_bad else cp(Colors.OK))
         else:
             put(s, H - 1, 1, self.key_hints(W - 2), cp(Colors.DIM))
         s.noutrefresh()
@@ -1032,9 +1033,9 @@ class App:
     def check_day(self) -> None:
         """At midnight: move the board to the new day. Yesterday's changes can't be undone any more."""
         if date.today() != self.day:
+            self.store.refresh_day()  # first: if it can't be saved, the next check tries again
             self.day = date.today()
             self.history.clear()
-            self.store.refresh_day()
 
     def do(self, label: str, action) -> None:
         self.check_day()  # a form or prompt may have been open past midnight
@@ -1070,9 +1071,9 @@ class App:
         items = self.items()
         cur = items[self.sel[self.tab]] if items else None
         if self.confirm:
+            action, self.confirm = self.confirm[1], None
             if ch in ("y", "Y"):
-                self.confirm[1]()
-            self.confirm = None
+                action()
             return True
         self.msg = ""
         if ch in ("q", "Q"):
@@ -1152,13 +1153,32 @@ class App:
         self.do(f"delete routine “{r.title}”", lambda: self.store.delete_routine(r.id))
         self.msg = f"Deleted routine “{r.title}”  (u to undo)"
 
+    def trouble(self, e: StorageError) -> None:
+        """Something couldn't be saved or read: say so. The board shows what is saved. (Damage ends the board:
+        run_tui asks what to do.)"""
+        if isinstance(e, (Damaged, NewerVersion)):
+            raise e
+        self.msg, self.msg_bad = str(e), True
+
     def run(self) -> None:
         curses.curs_set(0)
-        self.store.refresh_day()
+        self.msg, self.store.log.notice = self.store.log.notice, ""
+        fresh = True
         while True:
-            self.check_day()
-            self.store.reload_if_changed()
-            self.draw()
+            try:
+                if fresh:
+                    self.store.refresh_day()
+                    fresh = False
+                self.check_day()
+                self.store.reload_if_changed()
+            except StorageError as e:
+                self.trouble(e)
+            try:
+                self.draw()
+            except StorageError as e:  # even the board can't be read
+                self.trouble(e)
+                put(self.scr, self.scr.getmaxyx()[0] - 1, 1, self.msg, cp(Colors.HIGH) | curses.A_BOLD)
+                self.scr.refresh()
             # a message on screen: wake up when it's time to take it down
             left = int((self._msg_until - time.monotonic()) * 1000) + 1 if self.msg else self.IDLE_MS
             self.scr.timeout(max(1, left))
@@ -1170,8 +1190,49 @@ class App:
                 self.scr.timeout(self.IDLE_MS)  # forms read keys from the same screen
             if ch == curses.KEY_RESIZE:
                 continue
-            if not self.handle(ch):
-                break
+            try:
+                if not self.handle(ch):
+                    break
+            except StorageError as e:
+                self.trouble(e)
+
+
+def settle(e: Damaged) -> bool:
+    """The tasks can't be loaded: ask what to do. True if it was put right, False to leave it all as it is."""
+    print(f"\nCouldn't load your tasks: {e}.\n")
+    if e.offer:
+        print(f"They can be restored from {e.offer}.\n")
+        ask, act = "[R] Restore    [Q] Quit and leave everything as it is: ", {"r": e.restore}
+    else:
+        print("There's nothing to restore them from.\n")
+        ask, act = "[E] Start with an empty board    [Q] Quit and leave everything as it is: ", {"e": e.start_empty}
+    while True:
+        try:
+            print(ask, end="", flush=True)  # (input() itself would put it on stderr)
+            key = input().strip().lower()[:1]
+        except (EOFError, KeyboardInterrupt):
+            key = "q"
+        if key == "q":
+            return False
+        if key in act:
+            try:
+                act[key]()
+                return True
+            except StorageError as err:
+                print(err)
+
+
+def open_board() -> None:
+    """The interactive board, asking first (or again) if the tasks turn out to be damaged."""
+    store = None
+    while True:
+        try:
+            store = store or Store()
+            return run_tui(store)
+        except Damaged as e:
+            if not settle(e):
+                sys.exit("Nothing was changed.")
+            store = None
 
 
 def run_tui(store: Store) -> None:
@@ -1311,6 +1372,20 @@ def app_icon() -> Path | None:
     return None
 
 
+def notify_trouble(text: str) -> None:
+    """The timer can't read the tasks, so no reminders come: say so, once a day rather than every minute."""
+    told = default_data_dir() / ".trouble-notified"
+    today = date.today().isoformat()
+    try:
+        if told.exists() and told.read_text() == today:
+            return
+        told.write_text(today)
+    except OSError:
+        return  # can't remember having said it: better silent than every minute
+    if shutil.which("notify-send"):
+        subprocess.run(["notify-send", "-a", "LockIN", "-u", "critical", "LockIN reminders have stopped", text], check=False)
+
+
 def notify(store: Store) -> int:
     store.refresh_day()
     due = store.due_reminders()
@@ -1443,20 +1518,37 @@ def main(argv=None) -> None:
     sub.add_parser("install-timer", help="turn reminders on (systemd user timer, done by install.sh)")
     sub.add_parser("remove-timer", help="turn reminders off")
     sub.add_parser("waybar", help="JSON status for a waybar custom module")
-    x = sub.add_parser("export", help="write out the history log (lockin_history.db) as JSON or CSV")
+    x = sub.add_parser("export", help="write out the whole database (lockin.db) as JSON or CSV")
     x.add_argument("--year", type=int, help="only this year's events and board days")
     x.add_argument("--csv", metavar="FOLDER", type=Path, help="one CSV file per table in FOLDER (default: JSON to stdout)")
     args = ap.parse_args(argv)
 
+    if args.cmd is None and sys.stdout.isatty() and sys.stdin.isatty():
+        try:
+            return open_board()
+        except StorageError as e:
+            sys.exit(str(e))
+    try:
+        run_command(args)
+    except Damaged as e:
+        if args.cmd == "notify":
+            notify_trouble(f"Couldn't load your tasks: {e}. Open LockIN to fix it.")
+        sys.exit(f"Couldn't load your tasks: {e}. Run `lockin` to fix it.")
+    except StorageError as e:
+        if args.cmd == "notify" and isinstance(e, NewerVersion):
+            notify_trouble(str(e))
+        sys.exit(str(e))
+
+
+def run_command(args) -> None:
     store = Store(source="timer" if args.cmd == "notify" else "cli")
+    if store.log.notice:
+        print(store.log.notice, file=sys.stderr)
     was_on = args.cmd == "install-timer" and reminders_running()  # re-running install.sh isn't "turned on"
     try:
         if args.cmd is None:
-            if not sys.stdout.isatty():
-                store.refresh_day()
-                print_today(store)
-            else:
-                run_tui(store)
+            store.refresh_day()
+            print_today(store)
         elif args.cmd == "ls":
             store.refresh_day()
             print_today(store)

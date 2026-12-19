@@ -1,7 +1,7 @@
 """LockIN core: data model, storage, routine scheduling and sorting.
 
 Shared by the Linux terminal app and the Windows desktop app.
-Every change saved to data.json is also recorded in lockin_history.db (see lockin_history.py).
+Everything is saved in one SQLite database, lockin.db (see lockin_history.py).
 Pure standard library.
 """
 from __future__ import annotations
@@ -11,15 +11,15 @@ import functools
 import json
 import locale
 import os
-import shutil
+import sqlite3
 import sys
-import tempfile
 import uuid
-from dataclasses import asdict, dataclass, field
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from lockin_history import DB_NAME, HistoryLog
+from lockin_history import DB_NAME, KEEP_DONE_DAYS, HistoryLog
 
 PRIORITIES = {1: "High", 2: "Medium", 3: "Low"}
 REPEATS = ["daily", "weekdays", "weekends", "days", "once"]
@@ -327,8 +327,8 @@ def reminder_text(task: "Task") -> tuple[str, str]:
     return task.title, " · ".join(parts)
 
 
-# data.json can be edited by hand (or by a future version): values that don't make sense get a default when
-# loaded, instead of crashing the board later
+# The database (and, before it, data.json) can be edited by hand: values that don't make sense get a default
+# when loaded, instead of crashing the board later
 def _iso_date(v, default: str | None) -> str | None:
     try:
         return date.fromisoformat(v).isoformat()
@@ -348,7 +348,7 @@ def _priority(v) -> int:
         v = {"high": 1, "medium": 2, "med": 2, "low": 3}.get(v.strip().lower(), v)
     try:
         return int(v) if int(v) in PRIORITIES else 2
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 2
 
 
@@ -524,6 +524,48 @@ def sort_routines(routines: list[Routine], mode: str = "time") -> list[Routine]:
     return sorted(routines, key=key)
 
 
+def snap(x: "Task | Routine") -> dict:
+    """The item's fields as a dict of its own. (dataclasses.asdict does the same, many times slower.)"""
+    d = dict(vars(x))
+    if "days" in d:
+        d["days"] = list(d["days"])
+    return d
+
+
+def _storable(text: str) -> str:
+    """text without the broken characters a terminal can pass on (bytes that aren't UTF-8): SQLite refuses them."""
+    return text if text.isascii() else text.encode("utf-8", "replace").decode("utf-8")
+
+
+def read_json(path: Path) -> dict | None:
+    """The state in data.json, where LockIN kept the board before lockin.db. None if there's no file, ValueError
+    if it's damaged. Hand-edited parts of the wrong shape are skipped, keeping everything else."""
+    if not path.exists():
+        return None
+    try:  # utf-8-sig: Notepad may have put a BOM at the start. (Bytes that aren't UTF-8 are a ValueError too)
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    except RecursionError:
+        raise ValueError("not LockIN's data") from None
+    if not isinstance(raw, dict):
+        raise ValueError("not LockIN's data")
+
+    def items(key, cls):
+        xs = raw.get(key)
+        made = [cls.from_dict(x) for x in (xs if isinstance(xs, list) else []) if isinstance(x, dict)]
+        out = {}
+        for x in made:
+            x.title, x.notes = _storable(x.title), _storable(x.notes)
+            if not isinstance(x.id, str) or not x.id or x.id in out:  # two with one ID (a copied entry): keep both
+                x.id = _new_id()
+            if isinstance(x, Task) and not isinstance(x.routine_id, str):
+                x.routine_id = None
+            out[x.id] = snap(x)
+        return out
+    settings = raw.get("settings")
+    return {"tasks": items("tasks", Task), "routines": items("routines", Routine),
+            "settings": settings if isinstance(settings, dict) else {}}
+
+
 def default_data_dir() -> Path:
     env = os.environ.get("LOCKIN_HOME")
     if env:
@@ -535,102 +577,100 @@ def default_data_dir() -> Path:
 
 
 class Store:
-    """Loads/saves data.json and applies routine rules."""
+    """The board in memory, kept in lockin.db, and the routine rules.
 
-    VERSION = 1
+    Every change goes through editing(): nobody else can save meanwhile, it starts from the latest saved
+    state, and it's saved whole or (StorageError) not at all, leaving the board as it was."""
 
     def __init__(self, path: Path | None = None, source: str = "app"):
-        self.path = Path(path) if path else default_data_dir() / "data.json"
+        self.path = Path(path) if path else default_data_dir() / DB_NAME
         self.tasks: list[Task] = []
         self.routines: list[Routine] = []
         self.settings: dict = {"sort": "priority"}
-        self._mtime = 0.0
-        # history log: what made the changes (tui, cli, desktop, timer; "system" for LockIN's own,
-        # "undo" for undo/redo), data.json as last read or written, and tasks leaving the board for a
-        # reason other than being deleted
-        self.log = HistoryLog(self.path.parent / DB_NAME)
+        # what made the changes (tui, cli, desktop, timer; "system" for LockIN's own, "undo" for undo/redo), the
+        # state as last read or saved, and tasks leaving the board for a reason other than being deleted
+        self.log = HistoryLog(self.path, read_json)
         self.source = source
+        self._stamp = None
         self._baseline = self._state()
         self._dropped: dict[str, str] = {}
+        self._depth = 0
         self.load()
 
     def _state(self) -> dict:
-        return {"tasks": {t.id: asdict(t) for t in self.tasks},
-                "routines": {r.id: asdict(r) for r in self.routines},
+        for x in (*self.tasks, *self.routines):
+            x.title, x.notes = _storable(x.title), _storable(x.notes)
+        return {"tasks": {t.id: snap(t) for t in self.tasks},
+                "routines": {r.id: snap(r) for r in self.routines},
                 "settings": dict(self.settings)}
 
-    def _start_log(self, today: date | None = None) -> None:
-        """First run with the history log: take in what data.json held before this change."""
-        if not self.log.started():
-            self.log.start(self._baseline, today or date.today())
-
     def record(self, entity: str, entity_id: str, action: str, changes: dict | None = None) -> None:
-        """Note something in the history log that isn't a data.json change (app opened, reminders off)."""
+        """Note an event that isn't a change to the board (app opened, reminders off)."""
         self.log.record(entity, entity_id, action, self.source, changes)
 
     # ---------- persistence ----------
     def load(self) -> None:
-        if not self.path.exists():
-            return
-        try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):  # ValueError: bad JSON, or bytes that aren't UTF-8 text
-            raw = None
-        if not isinstance(raw, dict):  # unreadable, or JSON that isn't LockIN's (a list, a number...)
-            backup = self.path.with_suffix(".corrupt.json")
-            try:
-                self.path.replace(backup)
-            except OSError:
-                pass
-            return
-        # Hand-edited parts of the wrong shape are skipped, keeping everything else; the file as it was is
-        # copied aside first, since the next save rewrites it without them.
-        tasks, routines, settings = raw.get("tasks", []), raw.get("routines", []), raw.get("settings", {})
-        ok = lambda xs: isinstance(xs, list) and all(isinstance(x, dict) for x in xs)  # noqa: E731
-        if not (ok(tasks) and ok(routines) and isinstance(settings, dict)):
-            try:
-                shutil.copy2(self.path, self.path.with_suffix(".corrupt.json"))
-            except OSError:
-                pass
-        self.tasks = [Task.from_dict(t) for t in (tasks if isinstance(tasks, list) else []) if isinstance(t, dict)]
-        self.routines = [Routine.from_dict(r) for r in (routines if isinstance(routines, list) else [])
-                         if isinstance(r, dict)]
-        if isinstance(settings, dict):
-            self.settings.update(settings)
-        self._mtime = self.path.stat().st_mtime
+        with self.log.guard("open your tasks"):
+            self._stamp, board = self.log.board()
+        self.tasks = [Task.from_dict(t) for t in board["tasks"]]
+        self.routines = [Routine.from_dict(r) for r in board["routines"]]
+        self.settings = {"sort": "priority", **board["settings"]}
         self._baseline = self._state()  # changes from here on are this process's own
 
     def reload_if_changed(self) -> bool:
         """Pick up edits made by another LockIN process (e.g. terminal + notifier)."""
+        with self.log.guard("open your tasks"):
+            if self.log.stamp() == self._stamp:
+                return False
+        self.load()
+        return True
+
+    @contextmanager
+    def editing(self, source: str | None = None, reload: bool = True, day: date | None = None):
+        """Change tasks, routines or settings inside this and they're saved at the end, together.
+        Inside another editing() it's part of that one; `source` then applies to this part only."""
+        was = self.source
+        if self._depth:
+            self._flush()
+            self.source = source or was
+            try:
+                yield
+                self._flush()
+            finally:
+                self.source = was
+            return
+        saved = self._baseline
         try:
-            m = self.path.stat().st_mtime
-        except OSError:
-            return False
-        if m != self._mtime:
-            self.load()
-            return True
-        return False
+            with self.log.guard("save"):
+                self.log.daily_backup()
+                with self.log.transaction():
+                    self._depth = 1
+                    if reload:
+                        self.reload_if_changed()
+                        saved = self._baseline
+                    self.log.start(day or date.today())
+                    self.source = source or was
+                    yield
+                    self._flush()
+        except BaseException:  # nothing was saved: the board goes back to what is
+            self.tasks = [Task(**t) for t in saved["tasks"].values()]
+            self.routines = [Routine(**{**r, "days": list(r["days"])}) for r in saved["routines"].values()]
+            self.settings = dict(saved["settings"])
+            self._baseline, self._dropped = saved, {}
+            raise
+        finally:
+            self._depth, self.source = 0, was
+
+    def _flush(self) -> None:
+        state = self._state()
+        if state != self._baseline:
+            self.log.record_changes(self._baseline, state, self.source, self._dropped)
+        self._baseline, self._dropped = state, {}
 
     def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        data = {
-            "version": self.VERSION,
-            "settings": self.settings,
-            "routines": [asdict(r) for r in self.routines],
-            "tasks": [asdict(t) for t in self.tasks],
-        }
-        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".data-", suffix=".json")
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-        os.replace(tmp, self.path)
-        self._mtime = self.path.stat().st_mtime
-        state = self._state()
-        try:
-            self._start_log()
-            self.log.record_changes(self._baseline, state, self.source, self._dropped)
-        except Exception as e:  # noqa: BLE001 - the history log must never break saving a task
-            self.log.report(e)
-        self._baseline, self._dropped = state, {}
+        """Save changes made directly to tasks, routines or settings."""
+        with self.editing(reload=False):
+            pass
 
     # ---------- daily board ----------
     def refresh_day(self, today: date | None = None) -> bool:
@@ -642,22 +682,70 @@ class Store:
         - Unfinished one-off tasks from earlier days carry over (shown as overdue).
         - Finished tasks older than 30 days are cleaned up.
         """
-        self.reload_if_changed()  # pick up edits from other LockIN processes first
         today = today or date.today()
+        if not self._depth:
+            self.reload_if_changed()  # pick up edits from other LockIN processes first
+        with self.log.guard("open your tasks"):
+            if not self._day_needs_work(today):
+                return False  # the usual case: the database isn't locked for nothing
+        with self.editing("system", day=today):  # LockIN's own changes, not the user's
+            changed = self._start_day(today)
+        if not self._depth:
+            try:
+                self.log.yearly_backup(today)  # after closing, so the copy has the year's last day
+            except Exception as e:  # noqa: BLE001 - not a reason to stop
+                self.log.report(e)
+        return changed
+
+    def _day_needs_work(self, today: date) -> bool:
+        ts, db = today.isoformat(), self.log.connect()
+        return (self.log.meta(db, "board_day") != ts or self.log.meta(db, "year") != str(today.year)
+                or any(self._to_spawn(r, today) or self._is_over(r, ts) for r in self.routines)
+                or any(self._leaves(t, today) for t in self.tasks))
+
+    def _to_spawn(self, r: Routine, today: date) -> bool:
+        # (the last check matters when the date goes back, e.g. flying west: last_spawned has moved on,
+        # but that day's task may already be on the board)
+        ts = today.isoformat()
+        return r.last_spawned != ts and r.occurs_on(today) and \
+            not any(t.routine_id == r.id and t.date == ts for t in self.tasks)
+
+    @staticmethod
+    def _is_over(r: Routine, ts: str) -> bool:
+        """A one-date routine whose date has passed, not yet switched off."""
+        return bool(r.repeat == "once" and r.date and r.date < ts and r.active)
+
+    @staticmethod
+    def _leaves(t: Task, today: date) -> str | None:
+        """Why the task doesn't belong on the board any more, if it doesn't."""
+        if t.routine_id and t.date < today.isoformat() and not t.done:
+            return "replaced"
+        if t.done and (t.done_on or t.date) < (today - timedelta(days=KEEP_DONE_DAYS)).isoformat():
+            return "cleanup"  # this long after it was ticked; still in the database
+        return None
+
+    def _close_days(self, today: date) -> set[str]:
+        """log.close_days(), except that a day that can't be recorded never holds the board back: without its
+        record, the board still moves on."""
+        with self.log.transaction() as tx:
+            tx.execute("SAVEPOINT closing")
+            try:
+                return self.log.close_days(self._baseline, today)
+            except (sqlite3.IntegrityError, ValueError, TypeError, KeyError) as e:
+                tx.execute("ROLLBACK TO closing")
+                self.log.set_meta(tx, "board_day", today.isoformat())
+                self.log.report(e)
+                return set()
+            finally:
+                if tx.in_transaction:  # (a full disk has ended it already)
+                    tx.execute("RELEASE closing")
+
+    def _start_day(self, today: date) -> bool:
         ts = today.isoformat()
         changed = False
-        missed: set[str] = set()
-        try:  # record the day that's ending before its board is cleared
-            self._start_log(today)
-            missed = self.log.close_days(self._baseline, today)
-            self.log.yearly_backup(today)  # after closing, so the copy has the year's last day
-        except Exception as e:  # noqa: BLE001
-            self.log.report(e)
+        missed = self._close_days(today)  # record the day that's ending before its board is cleared
         for r in self.routines:
-            # (the second check matters when the date goes back, e.g. flying west: last_spawned has moved on,
-            # but that day's task may already be on the board)
-            if r.last_spawned != ts and r.occurs_on(today) and \
-                    not any(t.routine_id == r.id and t.date == ts for t in self.tasks):
+            if self._to_spawn(r, today):
                 # A routine's task counts as added at the start of its day (00:00), except on the
                 # day the routine itself was created, when it was really added at that moment.
                 created = r.created if r.created and r.created[:10] == ts else f"{ts}T00:00:00"
@@ -666,28 +754,18 @@ class Store:
                                        notes=r.notes, created=created))
                 r.last_spawned = ts
                 changed = True
-            if r.repeat == "once" and r.date and r.date < ts and r.active:
-                r.active = False  # one-date routine has passed
+            if self._is_over(r, ts):
+                r.active = False
                 changed = True
-        cutoff = (today - timedelta(days=30)).isoformat()
         keep = []
         for t in self.tasks:
-            if t.routine_id and t.date < ts and not t.done:
-                self._dropped[t.id] = "missed" if t.id in missed else "replaced"
+            why = self._leaves(t, today)
+            if why:
+                self._dropped[t.id] = "missed" if t.id in missed else why
                 changed = True
-                continue
-            if t.done and (t.done_on or t.date) < cutoff:  # 30 days after it was ticked
-                self._dropped[t.id] = "cleanup"  # still in the history log
-                changed = True
-                continue
-            keep.append(t)
+            else:
+                keep.append(t)
         self.tasks = keep
-        if changed:
-            source, self.source = self.source, "system"  # LockIN's own changes, not the user's
-            try:
-                self.save()
-            finally:
-                self.source = source
         return changed
 
     def today_tasks(self, today: date | None = None, mode: str | None = None) -> list[Task]:
@@ -708,24 +786,19 @@ class Store:
 
     def history(self, today: date | None = None, days: int = HISTORY_DAYS) -> list["DayRecord"]:
         """The last `days` days (today included), newest first: what was done each day and, from the day
-        the history log started recording, what wasn't (missed routine tasks, tasks carried over).
+        LockIN started recording days, what wasn't (missed routine tasks, tasks carried over).
 
-        Past days come from the history log; today, still going, from the board. If the log can't be read,
-        past days fall back to the finished tasks data.json still holds (done counts only)."""
+        Past days come from the record; today, still going, from the board."""
         today = today or date.today()
-        ts, start = today.isoformat(), today - timedelta(days=days - 1)
+        start = today - timedelta(days=days - 1)
         out: list[DayRecord] = []
         board = self.today_tasks(today)
         done_today = [t for t in board if t.done and self.done_day(t) == today]
         if board:
             out.append(DayRecord(today, [DayEntry.of_task(t, "done") for t in done_today],
                                  done=len(done_today), total=len(board), today=True))
-        try:
-            past = self._logged_days(start, today - timedelta(days=1))
-        except Exception as e:  # noqa: BLE001 - History still shows something if the log is unreadable
-            self.log.report(e)
-            past = self._board_days(start, today - timedelta(days=1))
-        out += past
+        with self.log.guard("read your history"):
+            out += self._logged_days(start, today - timedelta(days=1))
         out.sort(key=lambda r: r.day, reverse=True)
         return out
 
@@ -747,23 +820,12 @@ class Store:
                                      estimated=any(r["estimated"] for r in rows)))
         return records
 
-    def _board_days(self, start: date, end: date) -> list["DayRecord"]:
-        by_day: dict[date, list[Task]] = {}
-        for t in self.tasks:
-            d = self.done_day(t) if t.done else None
-            if d and start <= d <= end:
-                by_day.setdefault(d, []).append(t)
-        return [DayRecord(d, sorted((DayEntry.of_task(t, "done") for t in ts), key=DayEntry.order),
-                          done=len(ts), total=None) for d, ts in by_day.items()]
-
     def streak(self, today: date | None = None) -> int:
         """Days in a row with at least one task finished, up to today. Today not counting yet doesn't break it."""
         today = today or date.today()
         days = {self.done_day(t) for t in self.tasks if t.done}
-        try:
-            days |= {date.fromisoformat(d) for d in self.log.done_days()}
-        except Exception as e:  # noqa: BLE001
-            self.log.report(e)
+        with self.log.guard("read your history"):
+            days |= {date.fromisoformat(d) for d in self.log.done_days() if _iso_date(d, None)}
         d = today if today in days else today - timedelta(days=1)
         n = 0
         while d in days:
@@ -787,77 +849,78 @@ class Store:
 
     # ---------- edits ----------
     def add_task(self, title: str, **kw) -> Task:
-        self.reload_if_changed()  # pick up edits from other LockIN processes first
-        t = Task(title=title.strip(), **kw)
-        self.tasks.append(t)
-        self.save()
+        with self.editing():
+            t = Task(title=title.strip(), **kw)
+            self.tasks.append(t)
         return t
 
     def toggle(self, task_id: str) -> None:
-        self.reload_if_changed()  # pick up edits from other LockIN processes first
-        for t in self.tasks:
-            if t.id == task_id:
-                t.done = not t.done
-                t.done_on = date.today().isoformat() if t.done else None
-        self.save()
+        with self.editing():
+            for t in self.tasks:
+                if t.id == task_id:
+                    t.done = not t.done
+                    t.done_on = date.today().isoformat() if t.done else None
 
     def update_task(self, task_id: str, **kw) -> None:
-        self.reload_if_changed()  # pick up edits from other LockIN processes first
-        for t in self.tasks:
-            if t.id == task_id:
-                was_done = t.done
-                for k, v in kw.items():
-                    setattr(t, k, v)
-                if "done" in kw and t.done != was_done and "done_on" not in kw:
-                    t.done_on = date.today().isoformat() if t.done else None
-                if "time" in kw or "date" in kw:
-                    t.reminded = False
-        self.save()
+        with self.editing():
+            for t in self.tasks:
+                if t.id == task_id:
+                    was_done = t.done
+                    for k, v in kw.items():
+                        setattr(t, k, v)
+                    if "done" in kw and t.done != was_done and "done_on" not in kw:
+                        t.done_on = date.today().isoformat() if t.done else None
+                    if "time" in kw or "date" in kw:
+                        t.reminded = False
 
     def delete_task(self, task_id: str) -> None:
-        self.reload_if_changed()  # pick up edits from other LockIN processes first
-        self.tasks = [t for t in self.tasks if t.id != task_id]
-        self.save()
+        with self.editing():
+            self.tasks = [t for t in self.tasks if t.id != task_id]
 
     def add_routine(self, title: str, **kw) -> Routine:
-        self.reload_if_changed()  # pick up edits from other LockIN processes first
         kw.setdefault("created", datetime.now().isoformat(timespec="seconds"))
-        r = Routine(title=title.strip(), **kw)
-        self.routines.append(r)
-        self.save()
-        self.refresh_day()
+        with self.editing():
+            r = Routine(title=title.strip(), **kw)
+            self.routines.append(r)
+            self.refresh_day()
         return r
 
     def update_routine(self, routine_id: str, **kw) -> None:
-        self.reload_if_changed()  # pick up edits from other LockIN processes first
-        for r in self.routines:
-            if r.id == routine_id:
-                for k, v in kw.items():
-                    setattr(r, k, v)
-                # keep today's copy in step with the routine
-                for t in self.tasks:
-                    if t.routine_id == r.id and t.date == today_str() and not t.done:
-                        t.title, t.priority, t.time, t.notes = r.title, r.priority, r.time, r.notes
-                        t.remind = r.remind and bool(r.time)
-                        t.reminded = False
-                if not r.occurs_on(date.today()):
-                    gone = {t.id for t in self.tasks if t.routine_id == r.id and t.date == today_str() and not t.done}
-                    reason = "routine paused" if kw.get("active") is False else "routine changed"
-                    self._dropped.update(dict.fromkeys(gone, reason))  # recorded with the deletion
-                    self.tasks = [t for t in self.tasks if t.id not in gone]
-                    if r.last_spawned == today_str():
-                        r.last_spawned = None
-        self.save()
-        self.refresh_day()
+        with self.editing():
+            for r in self.routines:
+                if r.id == routine_id:
+                    for k, v in kw.items():
+                        setattr(r, k, v)
+                    # keep today's copy in step with the routine
+                    for t in self.tasks:
+                        if t.routine_id == r.id and t.date == today_str() and not t.done:
+                            t.title, t.priority, t.time, t.notes = r.title, r.priority, r.time, r.notes
+                            t.remind = r.remind and bool(r.time)
+                            t.reminded = False
+                    if not r.occurs_on(date.today()):
+                        gone = {t.id for t in self.tasks if t.routine_id == r.id and t.date == today_str() and not t.done}
+                        reason = "routine paused" if kw.get("active") is False else "routine changed"
+                        self._dropped.update(dict.fromkeys(gone, reason))  # recorded with the deletion
+                        self.tasks = [t for t in self.tasks if t.id not in gone]
+                        if r.last_spawned == today_str():
+                            r.last_spawned = None
+            self.refresh_day()
 
     def delete_routine(self, routine_id: str, remove_today: bool = True) -> None:
-        self.reload_if_changed()  # pick up edits from other LockIN processes first
-        self.routines = [r for r in self.routines if r.id != routine_id]
-        if remove_today:
-            gone = {t.id for t in self.tasks if t.routine_id == routine_id and not t.done}
-            self._dropped.update(dict.fromkeys(gone, "routine deleted"))  # recorded with the deletion
-            self.tasks = [t for t in self.tasks if t.id not in gone]
-        self.save()
+        with self.editing():
+            self.routines = [r for r in self.routines if r.id != routine_id]
+            if remove_today:
+                gone = {t.id for t in self.tasks if t.routine_id == routine_id and not t.done}
+                self._dropped.update(dict.fromkeys(gone, "routine deleted"))  # recorded with the deletion
+                self.tasks = [t for t in self.tasks if t.id not in gone]
+
+    def set_setting(self, key: str, value) -> None:
+        """None goes back to the default."""
+        with self.editing():
+            if value is None:
+                self.settings.pop(key, None)
+            else:
+                self.settings[key] = value
 
     @property
     def date_order(self) -> str:
@@ -868,12 +931,7 @@ class Store:
     def set_date_order(self, order: str) -> None:
         if order not in DATE_ORDERS + ("auto",):
             raise ValueError(f"Date order must be auto, dmy, mdy or ymd, not '{order}'")
-        self.reload_if_changed()
-        if order == "auto":
-            self.settings.pop("date_order", None)
-        else:
-            self.settings["date_order"] = order
-        self.save()
+        self.set_setting("date_order", None if order == "auto" else order)
 
     @property
     def routine_sort(self) -> str:
@@ -884,14 +942,10 @@ class Store:
         return sort_routines(self.routines, self.routine_sort)
 
     def set_routine_sort(self, mode: str) -> None:
-        self.reload_if_changed()
-        self.settings["routine_sort"] = mode
-        self.save()
+        self.set_setting("routine_sort", mode)
 
     def set_sort(self, mode: str) -> None:
-        self.reload_if_changed()  # pick up edits from other LockIN processes first
-        self.settings["sort"] = mode
-        self.save()
+        self.set_setting("sort", mode)
 
     REMIND_WINDOW = timedelta(minutes=2)
 
@@ -915,12 +969,11 @@ class Store:
         return due
 
     def mark_reminded(self, tasks: list[Task]) -> None:
-        self.reload_if_changed()  # pick up edits from other LockIN processes first
         ids = {t.id for t in tasks}
-        for t in self.tasks:
-            if t.id in ids:
-                t.reminded = True
-        self.save()
+        with self.editing():
+            for t in self.tasks:
+                if t.id in ids:
+                    t.reminded = True
 
 
 @dataclass
@@ -950,14 +1003,15 @@ class History:
         self.redos.clear()
 
     def _snapshot(self) -> dict:
-        return {(kind, x.id): asdict(x) for kind in self.KINDS for x in getattr(self.store, kind)}
+        return {(kind, x.id): snap(x) for kind in self.KINDS for x in getattr(self.store, kind)}
 
     def do(self, label: str, action) -> None:
         """Run action() (which edits the store) and remember what it changed."""
         self.store.refresh_day()  # so new-day and other processes' changes aren't counted as the user's
-        before = self._snapshot()
-        action()
-        after = self._snapshot()
+        with self.store.editing():
+            before = self._snapshot()
+            action()
+            after = self._snapshot()
         items = []
         for kind, id_ in {**before, **after}:
             a, b = before.get((kind, id_)), after.get((kind, id_))
@@ -973,8 +1027,9 @@ class History:
         """Reverse the last change. Returns it and whether anything could be put back, or None."""
         if not self.undos:
             return None
-        change = self.undos.pop()
+        change = self.undos[-1]
         ok = self._apply([(kind, id_, b, a) for kind, id_, a, b in change.items])
+        self.undos.pop()  # (kept if saving failed)
         if ok:
             self.redos.append(change)
         return change, ok
@@ -982,35 +1037,30 @@ class History:
     def redo(self) -> tuple[Change, bool] | None:
         if not self.redos:
             return None
-        change = self.redos.pop()
+        change = self.redos[-1]
         ok = self._apply(change.items)
+        self.redos.pop()
         if ok:
             self.undos.append(change)
         return change, ok
 
     def _apply(self, items) -> bool:
         """Move each item from its first state to its second. False if none were there to change."""
-        self.store.reload_if_changed()
         applied = False
-        for kind, id_, old, new in items:
-            things = getattr(self.store, kind)
-            found = next((x for x in things if x.id == id_), None)
-            if old is None and found is None:    # bring it back
-                things.append(self.KINDS[kind].from_dict(new))
-            elif new is None and found:          # take it away
-                things.remove(found)
-            elif old and new and found:          # put the changed fields back
-                fresh = self.KINDS[kind].from_dict(new)
-                for k in new:
-                    if old[k] != new[k]:
-                        setattr(found, k, getattr(fresh, k))
-            else:                                # another process deleted or restored it meanwhile
-                continue
-            applied = True
-        if applied:
-            source, self.store.source = self.store.source, "undo"
-            try:
-                self.store.save()
-            finally:
-                self.store.source = source
+        with self.store.editing("undo"):
+            for kind, id_, old, new in items:
+                things = getattr(self.store, kind)
+                found = next((x for x in things if x.id == id_), None)
+                if old is None and found is None:    # bring it back
+                    things.append(self.KINDS[kind].from_dict(new))
+                elif new is None and found:          # take it away
+                    things.remove(found)
+                elif old and new and found:          # put the changed fields back
+                    fresh = self.KINDS[kind].from_dict(new)
+                    for k in new:
+                        if old[k] != new[k]:
+                            setattr(found, k, getattr(fresh, k))
+                else:                                # another process deleted or restored it meanwhile
+                    continue
+                applied = True
         return applied

@@ -18,7 +18,7 @@ SAT = date(2026, 12, 5)   # Saturday
 class Base(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
-        self.store = Store(Path(self.dir.name) / "data.json")
+        self.store = Store(Path(self.dir.name) / "lockin.db")
 
     def tearDown(self):
         self.dir.cleanup()
@@ -399,36 +399,10 @@ class DaylightSaving(Base):
 
 
 class HandEditedData(Base):
-    def test_wrong_shapes_dont_stop_the_app(self):
-        p = self.store.path
-        bak = p.with_suffix(".corrupt.json")
-        # not LockIN's data at all: moved aside, start empty
-        for content in (b"[1, 2]", b"5", b"null", b'"text"', b"\xff\xfe\x00garbage", b""):
-            bak.unlink(missing_ok=True)
-            p.write_bytes(content)
-            s = Store(p)
-            self.assertEqual((s.tasks, s.routines), ([], []), content)
-            self.assertFalse(p.exists(), content)
-            self.assertEqual(bak.read_bytes(), content, content)
-        # parts of the wrong shape: skipped, the rest kept, the original copied aside
-        bak.unlink(missing_ok=True)
-        content = json.dumps({"tasks": [{"title": "Keep me", "id": "k"}, 5, "x", None],
-                              "routines": "oops", "settings": ["sort"]})
-        p.write_text(content)
-        s = Store(p)
-        self.assertEqual([t.title for t in s.tasks], ["Keep me"])
-        self.assertEqual(s.routines, [])
-        self.assertEqual(s.settings.get("sort", "priority"), "priority")
-        self.assertEqual(bak.read_text(), content)
-        s.add_task("Works after")  # saving still fine
-        self.assertEqual([t.title for t in Store(p).tasks], ["Keep me", "Works after"])
-        # a good file makes no copy
-        bak.unlink()
-        Store(p)
-        self.assertFalse(bak.exists())
-
     def test_nonsense_values_load_as_defaults(self):
-        self.store.path.write_text(json.dumps({"tasks": [
+        self.store.log.close()
+        self.store.path.unlink()  # not moved in yet: data.json is read once, when lockin.db is made
+        self.store.path.with_name("data.json").write_text(json.dumps({"tasks": [
             {"title": "Bad date", "date": "someday", "id": "a"},
             {"title": "Null date", "date": None, "id": "b", "priority": "high", "time": "99:99", "remind": True},
             {"title": "Done", "date": "2026-12-03", "done": True, "done_on": "yesterday-ish", "id": "c",
@@ -439,10 +413,10 @@ class HandEditedData(Base):
         a, b, c = s.tasks
         self.assertEqual((a.date, b.date), (date.today().isoformat(),) * 2)
         self.assertEqual((b.priority, b.time, b.remind), (1, None, False))
-        self.assertEqual((c.done, c.done_on), (True, None))
+        self.assertEqual((c.done, c.done_on), (True, "2026-12-03"))  # no day for the tick: its own
         datetime.fromisoformat(c.created)
         r, o = s.routines
-        self.assertEqual((r.repeat, r.days, r.created, o.repeat), ("daily", [2], None, "daily"))
+        self.assertEqual((r.repeat, r.days, r.created, o.repeat), ("daily", [], None, "daily"))
         s.refresh_day(THU)          # and nothing downstream falls over
         s.today_tasks(THU)
         s.due_reminders()

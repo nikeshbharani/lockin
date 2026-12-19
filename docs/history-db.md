@@ -1,17 +1,12 @@
-# The history log: `lockin_history.db`
+# LockIN's database: `lockin.db`
 
-LockIN keeps two files, side by side in its data folder (`~/.local/share/lockin/` on Linux,
-`%APPDATA%\LockIN\` on Windows, or `$LOCKIN_HOME`):
+Everything LockIN knows is in one file in its data folder (`~/.local/share/lockin/` on Linux, `%APPDATA%\LockIN\`
+on Windows, or `$LOCKIN_HOME`). It answers both "what do I have to do?" (the live board: `tasks`, `routines` and
+`settings`) and "what did I do, and what didn't I?" (the record: `events` and `task_days`, plus every old row of
+`tasks` and `routines`).
 
-| File | What it holds | How it changes |
-|---|---|---|
-| `data.json` | The live state: today's board, routines, settings | Rewritten on every change |
-| `lockin_history.db` | The record of everything that happened | Only grows; nothing in it is edited or removed |
-
-`data.json` answers "what do I have to do?". `lockin_history.db` answers "what did I do, and what didn't
-I?". History and future insights (per day, week, month, year, task, routine or goal) read the database.
-They never have to rebuild the past from `data.json`, which only keeps the current state and forgets finished
-tasks after 30 days.
+A change to the board and the event that records it are saved in one transaction: both, or neither. Only one LockIN
+process writes at a time; others wait a few milliseconds.
 
 The database is SQLite, which is built into Python, so nothing extra needs installing. The code is in
 `shared/lockin_history.py`, and every LockIN app (terminal board, `lockin` commands, the reminder timer,
@@ -20,8 +15,8 @@ the Windows app) writes to it through the shared core.
 ## Contents
 
 - [How it gets written](#how-it-gets-written)
-- [Tables](#tables): [`events`](#events), [`tasks`](#tasks), [`routines`](#routines), [`goals`](#goals),
-  [`task_days`](#task_days), [`meta`](#meta)
+- [Tables](#tables): [`events`](#events), [`tasks`](#tasks), [`routines`](#routines), [`settings`](#settings),
+  [`goals`](#goals), [`task_days`](#task_days), [`meta`](#meta)
 - [Example queries](#example-queries)
 - [What it doesn't know](#what-it-doesnt-know)
 - [Size, backups and export](#size-backups-and-export)
@@ -31,8 +26,8 @@ the Windows app) writes to it through the shared core.
 
 ## How it gets written
 
-1. **Every change.** Each time the core saves `data.json`, it compares the new state with the state it last
-   read or wrote. Each difference becomes a row in `events`, and the item's row in `tasks` or `routines` is
+1. **Every change.** Every change runs inside `Store.editing()`: it locks the database, reads the latest board,
+   makes the change, then compares the new state with the one before. Each difference becomes a row in `events`, and the item's row in `tasks` or `routines` is
    updated. Comparing states, instead of hooking every button, means nothing slips past: undo, redo,
    a routine putting its task on the board, the Windows widget, a `lockin` command.
    Changes made by another LockIN process are picked up as that process's own, not counted twice.
@@ -46,24 +41,21 @@ the Windows app) writes to it through the shared core.
    new date. Guesses about days that are now in the future are dropped, and a day that happens twice gets one
    record: a seen outcome replaces a guess, and "done" replaces "carried" or "missed". Both cases leave an
    `app`/`clock` event saying what happened.
-3. **First run.** The first time a version with the history log runs, it records everything already in
-   `data.json` (`source = import`) with the dates it already has. Edits and missed days from before
-   that are not recoverable.
-4. **New year.** On the first run of a new year, the file is copied to `lockin_history-<last year>.db`.
+3. **Moving in.** Before `lockin.db`, the board was in `data.json` and `lockin_history.db` logged its changes. The
+   first start copies both in, in one transaction, then renames them. Where they disagree, `data.json` is right. If
+   it's damaged or missing, the user is asked first, and the board can be rebuilt from the log. Tasks the log didn't
+   have get `source = import`. If `data.json` turns up again later (an older LockIN left open still saves to it),
+   its new tasks and routines are added and the file is set aside.
+4. **New year.** On the first run of a new year, the file is copied to `lockin-<last year>.db`.
    See [backups](#size-backups-and-export).
 
-If the database can't be written (disk full, file locked), the error goes to
-`lockin_history_errors.log` next to it and LockIN carries on. Losing a log line must never lose a task.
-Anything saved to `data.json` while the log couldn't be written is put right at the next save: tasks and
-routines that `data.json` has but the log doesn't are recorded as `created` with `"recovered": true` in
-`changes` (`source = system`). Their `created_at` keeps the real creation time.
-If the file is damaged (no longer a database), it's moved to `lockin_history.corrupt-<date>-<time>.db` for
-rescue, and a new one is started, which takes in `data.json` again.
+If a change can't be saved (disk full, folder read-only), the app says so and the board goes back to what is saved.
+Small things it can do without, such as a backup it had no room for, go to `lockin_errors.log` instead.
 
 Times are local, to the second, with the UTC offset (`2026-12-12T07:42:10+05:30`), so time-of-day insights
 read the clock you were living by, even after moving time zone. Order events by `id`, not by `at`:
 timestamps with different offsets don't sort as text (after flying from India to Los Angeles, a later event
-can read as an earlier time). Days are `YYYY-MM-DD`. IDs are the same 12-character IDs `data.json` uses.
+can read as an earlier time). Days are `YYYY-MM-DD`. IDs are 12 random characters.
 
 ---
 
@@ -91,7 +83,7 @@ Rows are only ever added.
 
 | Entity | Action | Meaning |
 |---|---|---|
-| task | `created` | Added: typed in, or put on the board by a routine (then `source = system`). `"recovered": true` in `changes` means it was added while the log couldn't be written and recorded at the next save. |
+| task | `created` | Added: typed in, or put on the board by a routine (then `source = system`). |
 | task | `edited` | Title, date, time, priority, reminder or notes changed. `changes` says which. |
 | task | `done` / `undone` | Ticked / unticked. |
 | task | `reminded` | The reminder pop-up was sent. |
@@ -119,18 +111,18 @@ Rows are only ever added.
 | `timer` | The reminder timer (`lockin notify`, every minute) |
 | `system` | LockIN itself: a routine adding its task, closing a day, retiring a one-date routine |
 | `undo` | Undo or redo |
-| `import` | Taken in from `data.json` on the first run |
+| `import` | Taken in from `data.json` when moving to `lockin.db` |
 
 ### `tasks`
 
 **Why it exists:** the latest version of every task ever made, deleted ones included. Insights can
-read a task's title, priority, routine or goal directly, without replaying its events. Tasks also outlive
-`data.json` here, which drops finished tasks after 30 days. A row is added when a task is created and updated
+read a task's title, priority, routine or goal directly, without replaying its events. The board is the rows
+with neither `deleted_at` nor `off_board`. A row is added when a task is created and updated
 whenever it changes. It is never removed.
 
 | Column | Example | What it's for |
 |---|---|---|
-| `id` | `a1f09c3e77b2` | The task's ID, the same as in `data.json`. Links to `events.entity_id` and `task_days.task_id`. |
+| `id` | `a1f09c3e77b2` | The task's ID. Links to `events.entity_id` and `task_days.task_id`. |
 | `title` | `Reply to recruiter` | Its latest title. Earlier titles are in its `edited` events. |
 | `notes` | `ask about Friday` | Its notes. |
 | `priority` | `1` | 1 = High, 2 = Medium, 3 = Low. For "how many High tasks do I finish?". |
@@ -144,17 +136,19 @@ whenever it changes. It is never removed.
 | `created_via` | `tui` | Where it came from: `tui`, `cli`, `desktop`, `routine`, `goal`, or `import` (it existed before the log). |
 | `done_at` | `2026-12-12T19:05:41+05:30` | When it was ticked. Cleared if unticked. For tasks ticked before the log began, only the day is known, so it holds just the date (`2026-11-21`). |
 | `deleted_at` | `2026-12-13T09:00:12+05:30` | When you deleted it. Cleared if it was restored. Empty for tasks that only left the board (missed, or tidied after 30 days), since those weren't deleted. |
+| `reminded` | `1` | Whether its reminder has been sent, so it's sent once. Reset when its date or time changes. |
+| `off_board` | `missed` | Why it left the board without being deleted: `missed` (a routine task whose day ended), `cleanup` (30 days after it was finished) or `replaced`. Empty while it's on the board. |
 
 ### `routines`
 
 **Why it exists:** the latest version of every routine ever made, deleted ones included. Old routine tasks
-can always show the routine's name and rule, even after the routine is gone from `data.json`. A routine
+can always show the routine's name and rule, even after the routine is deleted. A routine
 is one repeating task, such as "One LeetCode problem, every day at 07:00". Each routine has its own ID, and you
 can have as many as you like.
 
 | Column | Example | What it's for |
 |---|---|---|
-| `id` | `r7c2e81f0a44` | The routine's ID, the same as in `data.json`. Every task it puts on the board carries it as `routine_id`. |
+| `id` | `r7c2e81f0a44` | The routine's ID. Every task it puts on the board carries it as `routine_id`. |
 | `title` | `One LeetCode problem` | Its latest title. |
 | `notes` | | Its notes. |
 | `repeat` | `{"repeat": "days", "days": [0, 2, 4]}` | Its full repeat rule as JSON. `repeat` is `daily`, `weekdays`, `weekends`, `days` (with `days`, 0 = Mon ... 6 = Sun) or `once` (with `date`). With this, insights know how many times it *should* have come up. |
@@ -165,6 +159,16 @@ can have as many as you like.
 | `active` | `1` | 1 = running, 0 = paused. When it was paused or resumed is in its events. |
 | `created_at` | `2026-12-01T22:10:00+05:30` | When it was made. Estimated days never count it before this. |
 | `deleted_at` | | When it was deleted. |
+| `last_spawned` | `2026-12-12` | The last day it put a task on the board, so it adds one a day and a task you delete stays gone. |
+
+### `settings`
+
+**Why it exists:** the apps' settings. A setting that isn't here has its default.
+
+| Column | Example | What it's for |
+|---|---|---|
+| `key` | `sort` | The setting: `sort`, `routine_sort`, `date_order`, and on Windows `theme`, `show_done`, `close_to_widget`, `widget_pos`. |
+| `value` | `"time"` | Its value, as JSON. |
 
 ### `goals`
 
@@ -215,10 +219,11 @@ every day it sat there unfinished, which makes "waited 3 days" visible.
 
 | Key | Example | What it's for |
 |---|---|---|
-| `schema_version` | `1` | Which layout this file has, so a newer LockIN can upgrade an older file. |
+| `schema_version` | `2` | Which layout this file has. A LockIN older than the file refuses to open it. (1 was `lockin_history.db`.) |
+| `backup_day` | `2026-12-12` | The day of the last daily backup. |
 | `created_at` | `2026-12-12T19:29:20+05:30` | When this file was made. |
-| `recording_since` | `2026-12-12` | The first day recorded in full. Before it, only what was imported from `data.json` exists (done tasks, with no misses), so per-day "x of y" starts here. |
-| `imported_from` | `data.json: 18 tasks, 5 routines` | What the first run took in. |
+| `recording_since` | `2026-12-12` | The first day recorded in full. Before it, only finished tasks from `data.json` are known (no misses), so per-day "x of y" starts here. |
+| `imported_from` | `data.json: 18 tasks, 5 routines` | What was on the board when it moved to `lockin.db`. |
 | `board_day` | `2026-12-12` | The last day the board was set up for. When a process sees a later date, it closes the days in between. Closing happens once, even with several LockIN processes running. |
 | `year` | `2026` | The year of the last run. A change of year triggers the yearly backup copy. |
 
@@ -226,7 +231,7 @@ every day it sat there unfinished, which makes "waited 3 days" visible.
 
 ## Example queries
 
-Open it with `sqlite3 ~/.local/share/lockin/lockin_history.db`, or from Python.
+Open it with `sqlite3 ~/.local/share/lockin/lockin.db`, or from Python.
 
 ```sql
 -- Done vs total, per day, for December
@@ -264,14 +269,17 @@ These need new features to collect, not new columns:
 - How long a task took (LockIN has no timer)
 - Why something was missed
 - What you did with a reminder pop-up (it has no buttons yet), beyond whether you then ticked the task
-- Anything before `recording_since`, except what `data.json` still held then
+- Anything before `recording_since`, except the finished tasks `data.json` still held then
 
 ## Size, backups and export
 
 - **Size:** simulated with this schema at 5, 10 and 20 tasks a day: about **1.6, 3.2 and 6.2 MB a year**.
   It is kept indefinitely; History only *shows* the last 30 days.
-- **Yearly backup:** on the first run of each new year, the file is copied to `lockin_history-<year>.db`
-  (`lockin_history-2026.db`) in the same folder. That file is a snapshot of the record as the year ended. The
+- **Daily backup:** before each day's first change, the file is copied to `lockin.backup.db`, replacing the last copy
+  (only if the new one passes SQLite's integrity check). If `lockin.db` is damaged, empty or missing, LockIN asks before
+  restoring it, and keeps the damaged file as `lockin.damaged-<date>-<time>.db`.
+- **Yearly backup:** on the first run of each new year, the file is copied to `lockin-<year>.db`
+  (`lockin-2026.db`) in the same folder. That file is a snapshot of the record as the year ended. The
   live file is never split, so insights that cross the new year (streaks, goals, year-on-year) need only one
   file.
 - **Export:** `lockin export` prints the whole database as JSON. `lockin export --csv FOLDER` writes one CSV
