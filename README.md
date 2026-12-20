@@ -89,12 +89,19 @@ same in the shell.
 The top bar shows your **streak**: days in a row with at least one task finished. It goes up with the day's first
 tick, and a day you haven't finished anything on yet doesn't break it until it's over. Very narrow terminals leave it out.
 
-To select text with the mouse, hold `Shift` while dragging: LockIN uses the mouse for scrolling.
+The mouse is left to the terminal, so dragging selects text as usual. Terminals send scrolling as rapid `↑↓` presses,
+and LockIN goes by that speed to stop at the ends; holding `↑` or `↓` down stops there too, and the next press goes round.
+In tmux with `mouse on`, tmux keeps the scrolling to itself. To pass it on, add to `tmux.conf`:
+
+```
+bind -n WheelUpPane if -F '#{&&:#{alternate_on},#{!:#{||:#{pane_in_mode},#{mouse_any_flag}}}}' 'send -N 3 Up' 'if -F "#{||:#{alternate_on},#{pane_in_mode},#{mouse_any_flag}}" "send -M" "copy-mode -e"'
+bind -n WheelDownPane if -F '#{&&:#{alternate_on},#{!:#{||:#{pane_in_mode},#{mouse_any_flag}}}}' 'send -N 3 Down' 'send -M'
+```
 
 Undo goes back over your last 5 changes (adds, edits, deletes, ticks, pauses), until you quit or the day ends.
 
 In a form: `↑↓`/`Tab` move between fields, `←→` change a choice, `Space` toggles, `Enter` saves, `Esc` cancels.
-While typing, `Ctrl+W` deletes the last word and `Ctrl+U` clears the field.
+While typing, `Shift` with `←→`, `Home` or `End` selects text to delete or type over, `Ctrl+W` deletes the last word and `Ctrl+U` clears the field.
 Times can be typed as `7`, `7:30`, `0730`, `19:00` or `7pm`. Dates as `today`, `tomorrow`, `fri`,
 `+3`, `25/12` or `2026-12-25`. A date has to be today or later (and within 5 years): a day that has
 passed is refused, since there's nothing left to plan on it. A day/month without a year means the nearest

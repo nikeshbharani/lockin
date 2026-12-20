@@ -153,6 +153,33 @@ class Field:
         self.placeholder = placeholder  # shown in the empty input line, e.g. --:--
         self.help = help                # shown in the form's help line while this field is active
         self.cursor = len(value) if isinstance(value, str) else 0
+        self.left = 0                   # text: the first letter shown, when it's longer than the box
+        self.mark: int | None = None    # text: where the selection started; it runs from here to the cursor
+
+    def slide(self, width: int) -> int:
+        """The first letter to show in a box this wide: the text only moves when the cursor would leave the box."""
+        self.left = max(self.cursor - width + 1, min(self.left, self.cursor, max(0, len(self.value) - width + 1)))
+        return self.left
+
+    # ---- selecting in a text box (Shift with ←→, Home, End) ----
+    SELECT = {curses.KEY_SLEFT: -1, curses.KEY_SRIGHT: 1, curses.KEY_SHOME: -10 ** 6, curses.KEY_SEND: 10 ** 6}
+
+    def selected(self) -> tuple[int, int] | None:
+        """(start, end) of the selection, if there is one."""
+        if self.mark is None or self.mark == self.cursor:
+            return None
+        return min(self.mark, self.cursor), max(self.mark, self.cursor)
+
+    def select(self, step: int) -> None:
+        if self.mark is None:
+            self.mark = self.cursor
+        self.cursor = max(0, min(len(self.value), self.cursor + step))
+
+    def delete_selected(self) -> bool:
+        sel, self.mark = self.selected(), None
+        if sel:
+            self.value, self.cursor = self.value[:sel[0]] + self.value[sel[1]:], sel[0]
+        return bool(sel)
 
 
 class Form:
@@ -191,8 +218,12 @@ class Form:
         put(win, y, lx, f"{f.label:<{label_w}}", lab_attr)
         vw = max(1, vw)
         if f.kind == "text":
-            start = max(0, f.cursor - vw + 1)
+            start = f.slide(vw)
             put(win, y, vx, f.value[start:start + vw].ljust(vw), curses.A_UNDERLINE | cp(Colors.BAR))
+            sel = f.selected() if active else None
+            if sel:
+                a, b = max(sel[0], start), min(sel[1], start + vw)
+                put(win, y, vx + vlen(f.value[start:a]), f.value[a:b], curses.A_REVERSE | cp(Colors.BAR))
             if not f.value:
                 if f.placeholder:  # part of the input line: same underline, just dimmed
                     put(win, y, vx, f.placeholder[:vw], curses.A_UNDERLINE | curses.A_DIM | cp(Colors.BAR))
@@ -308,11 +339,21 @@ class Form:
                 return result
             self.error = ""
             if ch in (curses.KEY_DOWN, "\t"):
-                self.idx = (self.idx + 1) % len(fields)
+                self.idx, f.mark = (self.idx + 1) % len(fields), None
             elif ch in (curses.KEY_UP, curses.KEY_BTAB):
-                self.idx = (self.idx - 1) % len(fields)
+                self.idx, f.mark = (self.idx - 1) % len(fields), None
+            elif f.kind == "text" and ch in Field.SELECT:
+                f.select(Field.SELECT[ch])
             elif f.kind == "text":
-                if ch in (curses.KEY_BACKSPACE, "\x7f", "\b"):
+                sel = f.selected()
+                if ch in (curses.KEY_BACKSPACE, "\x7f", "\b", curses.KEY_DC, "\x17") and f.delete_selected():
+                    continue
+                f.mark = None
+                if sel and ch in (curses.KEY_LEFT, curses.KEY_RIGHT):  # to that edge of the selection
+                    f.cursor = sel[0] if ch == curses.KEY_LEFT else sel[1]
+                elif sel and isinstance(ch, str) and ch.isprintable():
+                    f.value, f.cursor = f.value[: sel[0]] + ch + f.value[sel[1]:], sel[0] + 1
+                elif ch in (curses.KEY_BACKSPACE, "\x7f", "\b"):
                     if f.cursor:
                         f.value = f.value[: f.cursor - 1] + f.value[f.cursor:]
                         f.cursor -= 1
@@ -445,7 +486,7 @@ SHORTCUTS = [
      ("Move", [("↑ ↓  j k", "one row"), ("PgUp PgDn", "a screenful"), ("Home End", "first · last (g G)")])],
     [("Go to", [("← →  Tab", "previous · next tab"), ("1  2", "Today · Routines"), ("h", "History"),
                 ("l", "Upcoming"), ("Esc", "back to the tab"), ("q", "quit")]),
-     ("While typing in a form", [("↑ ↓  Tab", "other fields"), ("Ctrl+W", "delete a word"),
+     ("While typing in a form", [("↑ ↓  Tab", "other fields"), ("Shift+← →", "select text"), ("Ctrl+W", "delete a word"),
                                  ("Ctrl+U", "clear the field"), ("Enter", "save"), ("Esc", "cancel")])],
 ]
 
@@ -522,8 +563,6 @@ class Sheet:
                 self.top += 1  # draw() keeps it in range
             elif ch in (curses.KEY_UP, "k"):
                 self.top -= 1
-            elif ch == curses.KEY_MOUSE:
-                self.top += wheel_rows()
             elif ch in (curses.KEY_NPAGE, curses.KEY_PPAGE):
                 self.top += 8 if ch == curses.KEY_NPAGE else -8
             elif ch in (curses.KEY_HOME, "g"):
@@ -684,28 +723,51 @@ def wrap(i: int, n: int) -> int:
     return i % n if n else 0
 
 
-WHEEL_UP = curses.BUTTON4_PRESSED
-WHEEL_DOWN = getattr(curses, "BUTTON5_PRESSED", 0x200000)  # (Python has the name from 3.10)
-WHEEL_ROWS = 3
+class Arrows:
+    """Tells scrolling from pressing ↑ ↓, so that a list goes round for a key press but stops at its ends for the
+    wheel or trackpad. Terminals send scrolling as ↑ ↓ presses too, and asking for real mouse events instead would
+    stop the mouse from selecting text. What differs is the timing: scrolling comes as a rapid run, a press comes
+    alone. (A key held down is a rapid run as well, so it also stops at the end; the next press goes round.)"""
+    KEYS = (curses.KEY_UP, curses.KEY_DOWN)
+    RAPID = 0.08  # seconds between arrows: quicker than anyone taps, slower than scrolling or a held key
+    REST = 0.3    # scrolling is over after this long without one, as it has gaps when it's slow
+    BUNCH = 0.015  # scrolling sends several at once; a held key repeats evenly, 20 ms or more apart
+    PEEK_MS = 80  # how long a lone arrow at the end waits to see if it's the start of a run
 
+    def __init__(self, scr):
+        self.scr, self.running, self.since, self.peeked = scr, False, time.monotonic(), 0.0
+        self.last, self.bunched = 0.0, 0
 
-def wheel_on() -> None:
-    """Ask for wheel and trackpad scrolling as such. Otherwise terminals turn it into ↑ ↓ presses, which go round
-    at the ends of a list. Where there's no mouse, this does nothing."""
-    try:
-        curses.mousemask(WHEEL_UP | WHEEL_DOWN)
-        curses.mouseinterval(0)
-    except curses.error:
-        pass
+    def waiting(self) -> None:
+        """About to wait for the next key. (Measured from here, so a slow redraw doesn't look like a pause.)"""
+        self.since, self.peeked = time.monotonic() - self.peeked, 0.0
 
+    def got(self, ch) -> None:
+        """The key that came."""
+        now = time.monotonic()
+        scrolling = self.running and self.bunched >= 3  # (one or two can be a held key after a hiccup)
+        self.running = ch in self.KEYS and now - self.since < (self.REST if scrolling else self.RAPID)
+        self.bunched = self.bunched + (now - self.last < self.BUNCH) if self.running else 0
+        self.last = now
 
-def wheel_rows() -> int:
-    """After a KEY_MOUSE: how many rows to scroll, up being negative."""
-    try:
-        buttons = curses.getmouse()[4]
-    except curses.error:
-        return 0
-    return -WHEEL_ROWS if buttons & WHEEL_UP else WHEEL_ROWS if buttons & WHEEL_DOWN else 0
+    def step(self, ch, i: int, n: int) -> int:
+        """The row that ↑ or ↓ goes to from row `i` of `n`."""
+        to = i + (1 if ch == curses.KEY_DOWN else -1)
+        if 0 <= to < n:
+            return to
+        if not self.running:
+            self.running = self._more_coming()
+        return max(0, min(i, n - 1)) if self.running else wrap(to, n)
+
+    def _more_coming(self) -> bool:
+        self.scr.timeout(self.PEEK_MS)
+        try:
+            ch = self.scr.get_wch()
+        except curses.error:
+            self.peeked = self.PEEK_MS / 1000  # part of the wait for the next key
+            return False
+        curses.unget_wch(ch) if isinstance(ch, str) else curses.ungetch(ch)
+        return ch in self.KEYS
 
 
 class App:
@@ -717,6 +779,7 @@ class App:
 
     def __init__(self, scr, store: Store):
         self.scr, self.store = scr, store
+        self.arrows = Arrows(scr)
         self.tab = 0
         self.sel = [0, 0]
         self.msg = ""
@@ -971,10 +1034,10 @@ class App:
             self.close_view()
         elif ch == "h":
             self.open_view("history")
-        elif ch in (curses.KEY_DOWN, "j"):
-            self.up_sel = wrap(self.up_sel + 1, len(tasks))
-        elif ch in (curses.KEY_UP, "k"):
-            self.up_sel = wrap(self.up_sel - 1, len(tasks))
+        elif ch in Arrows.KEYS:
+            self.up_sel = self.arrows.step(ch, self.up_sel, len(tasks))
+        elif ch in ("j", "k"):
+            self.up_sel = wrap(self.up_sel + (1 if ch == "j" else -1), len(tasks))
         elif ch in (curses.KEY_HOME, "g"):
             self.up_sel = 0
         elif ch in (curses.KEY_END, "G"):
@@ -1030,10 +1093,10 @@ class App:
             self.close_view()
         elif ch == "l":
             self.open_view("upcoming")
-        elif ch in (curses.KEY_DOWN, "j"):
-            self.hist_sel = wrap(self.hist_sel + 1, len(tasks))
-        elif ch in (curses.KEY_UP, "k"):
-            self.hist_sel = wrap(self.hist_sel - 1, len(tasks))
+        elif ch in Arrows.KEYS:
+            self.hist_sel = self.arrows.step(ch, self.hist_sel, len(tasks))
+        elif ch in ("j", "k"):
+            self.hist_sel = wrap(self.hist_sel + (1 if ch == "j" else -1), len(tasks))
         elif ch in (curses.KEY_HOME, "g"):
             self.hist_sel = 0
         elif ch in (curses.KEY_END, "G"):
@@ -1267,22 +1330,7 @@ class App:
             if it.id in ids:
                 self.sel[self.tab] = i
 
-    def scroll(self, rows: int) -> None:
-        """The wheel or trackpad: move that many rows, stopping at the ends (↑ ↓ go round instead)."""
-        stop = lambda sel, n: max(0, min(sel + rows, n - 1))  # noqa: E731
-        if self.tab == 0 and self.view == "history":
-            self.hist_sel = stop(self.hist_sel, len(self.history_tasks()))
-        elif self.tab == 0 and self.view == "upcoming":
-            self.up_sel = stop(self.up_sel, len(self.upcoming_tasks()))
-        else:
-            self.sel[self.tab] = stop(self.sel[self.tab], len(self.items()))
-
     def handle(self, ch) -> bool:
-        if ch == curses.KEY_MOUSE:
-            rows = wheel_rows()
-            if not self.confirm:  # (scrolling doesn't answer a question)
-                self.scroll(rows)
-            return True
         items = self.items()
         cur = items[self.sel[self.tab]] if items else None
         if self.confirm:
@@ -1306,10 +1354,10 @@ class App:
             here = self.back_tab if self.view != "today" else self.tab
             self.tab = self.TAB_KEYS[ch] if ch in self.TAB_KEYS else wrap(here + self.TAB_STEPS[ch], len(self.TABS))
             self.view, self.back_tab = "today", 0
-        elif ch in (curses.KEY_DOWN, "j"):
-            self.sel[self.tab] = wrap(self.sel[self.tab] + 1, len(items))
-        elif ch in (curses.KEY_UP, "k"):
-            self.sel[self.tab] = wrap(self.sel[self.tab] - 1, len(items))
+        elif ch in Arrows.KEYS:
+            self.sel[self.tab] = self.arrows.step(ch, self.sel[self.tab], len(items))
+        elif ch in ("j", "k"):
+            self.sel[self.tab] = wrap(self.sel[self.tab] + (1 if ch == "j" else -1), len(items))
         elif ch in (curses.KEY_HOME, "g"):
             self.sel[self.tab] = 0
         elif ch in (curses.KEY_END, "G"):
@@ -1380,7 +1428,7 @@ class App:
     def run(self) -> None:
         curses.curs_set(0)
         self.msg, self.store.log.notice = self.store.log.notice, ""
-        fresh = True
+        fresh = waiting = True
         while True:
             try:
                 if fresh:
@@ -1399,12 +1447,17 @@ class App:
             # a message on screen: wake up when it's time to take it down
             left = int((self._msg_until - time.monotonic()) * 1000) + 1 if self.msg else self.IDLE_MS
             self.scr.timeout(max(1, left))
+            if waiting:
+                self.arrows.waiting()
             try:
                 ch = self.scr.get_wch()
+                waiting = True
             except curses.error:
+                waiting = False  # still the same wait
                 continue
             finally:
                 self.scr.timeout(self.IDLE_MS)  # forms read keys from the same screen
+            self.arrows.got(ch)
             if ch == curses.KEY_RESIZE:
                 continue
             try:
@@ -1458,7 +1511,6 @@ def run_tui(store: Store) -> None:
     def main(scr):
         Colors.init()
         scr.keypad(True)
-        wheel_on()
         App(scr, store).run()
 
     store.source = "tui"
