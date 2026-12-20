@@ -647,5 +647,30 @@ class HistoryTests(Base):
         self.assertEqual(self.titles(), ["From the CLI"])
 
 
+class TitleTests(Base):
+    def test_clean_title(self):
+        for text, want in [("  Gym ", "Gym"), ("line1\nline2\r\n\tline3", "line1 line2 line3"), ("a  b", "a  b"),
+                           ("\x1b[2J\x1b[1;31mred\x07\x9b", "red"), ("a\0b", "ab"), ("a\u2028b", "a b"), (" \n\t", ""),
+                           ("-5kg <b> & 100%", "-5kg <b> & 100%"), ("नमस्ते 👨‍👩‍👧 日本語 e\u0301", "नमस्ते 👨‍👩‍👧 日本語 e\u0301")]:
+            self.assertEqual(lockin_core.clean_title(text), want, repr(text))
+
+    def test_blank_titles_are_refused(self):
+        s = self.store
+        t, r = s.add_task("A\nB"), s.add_routine("R\x1b[0m")
+        self.assertEqual((t.title, r.title), ("A B", "R"))
+        for blank in ("", "   ", "\n", "\x1b[31m"):
+            for change in (lambda: s.add_task(blank), lambda: s.add_routine(blank),
+                           lambda: s.update_task(t.id, title=blank), lambda: s.update_routine(r.id, title=blank)):
+                with self.assertRaisesRegex(ValueError, "Give the (task|routine) a name"):
+                    change()
+        self.assertEqual(sorted(x.title for x in Store(s.path).tasks), ["A B", "R"])
+
+    def test_titles_saved_before_load_clean(self):
+        t = self.store.add_task("A")
+        with self.store.log.transaction() as tx:
+            tx.execute("UPDATE tasks SET title = ? WHERE id = ?", ("old\nbad\x1b[31m", t.id))
+        self.assertEqual(Store(self.store.path).tasks[0].title, "old bad")
+
+
 if __name__ == "__main__":
     unittest.main()

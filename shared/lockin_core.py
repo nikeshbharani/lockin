@@ -11,8 +11,10 @@ import functools
 import json
 import locale
 import os
+import re
 import sqlite3
 import sys
+import unicodedata
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -384,7 +386,7 @@ class Task:
         known["remind"] = bool(known.get("remind")) and bool(known["time"])
         known["done"] = bool(known.get("done"))
         known["done_on"] = _iso_date(known.get("done_on"), None) if known["done"] else None
-        known["title"] = str(known.get("title") or "Untitled")
+        known["title"] = clean_title(str(known.get("title") or "")) or "Untitled"
         known["notes"] = str(known.get("notes") or "")
         known["reminded"] = bool(known.get("reminded"))
         if "created" in known:
@@ -419,7 +421,7 @@ class Routine:
         known["time"] = _hhmm(known.get("time"))
         known["remind"] = bool(known.get("remind", True))
         known["active"] = bool(known.get("active", True))
-        known["title"] = str(known.get("title") or "Untitled")
+        known["title"] = clean_title(str(known.get("title") or "")) or "Untitled"
         known["notes"] = str(known.get("notes") or "")
         known["last_spawned"] = _iso_date(known.get("last_spawned"), None)
         known["created"] = _stamp(known.get("created"))
@@ -486,7 +488,7 @@ class DayEntry:
 
     @classmethod
     def of_row(cls, r: dict) -> "DayEntry":
-        return cls(r["title"], r["priority"] if r["priority"] in PRIORITIES else 2, r["time"], r["outcome"],
+        return cls(clean_title(str(r["title"])) or "Untitled", r["priority"] if r["priority"] in PRIORITIES else 2, r["time"], r["outcome"],
                    r["task_id"], r["kind"] == "routine" or bool(r["routine_id"]), r["overdue_days"] or 0)
 
     def order(self):
@@ -522,6 +524,24 @@ def sort_routines(routines: list[Routine], mode: str = "time") -> list[Routine]:
         timed = (0 if r.time else 1, r.time or "")
         return ((r.priority, *timed) if mode == "priority" else (*timed, r.priority)) + (r.title.lower(), r.id)
     return sorted(routines, key=key)
+
+
+def clean_title(text: str) -> str:
+    """A title as one line of plain text: line breaks and tabs become spaces, and terminal codes and other
+    control characters go. (Pasted text and the shell can bring them; they'd garble the board.)"""
+    text = _storable(text)
+    if not text.isprintable():  # (emoji sequences aren't "printable" either, and come through unchanged)
+        text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)             # colours, clear screen...
+        text = re.sub(r"\s*[\t\n\v\f\r\x85\u2028\u2029]\s*", " ", text)
+        text = "".join(ch for ch in text if unicodedata.category(ch) != "Cc")
+    return text.strip()
+
+
+def _named(text: str, what: str) -> str:
+    title = clean_title(text)
+    if not title:
+        raise ValueError(f"Give the {what} a name")
+    return title
 
 
 def snap(x: "Task | Routine") -> dict:
@@ -849,8 +869,9 @@ class Store:
 
     # ---------- edits ----------
     def add_task(self, title: str, **kw) -> Task:
+        title = _named(title, "task")
         with self.editing():
-            t = Task(title=title.strip(), **kw)
+            t = Task(title=title, **kw)
             self.tasks.append(t)
         return t
 
@@ -862,6 +883,8 @@ class Store:
                     t.done_on = date.today().isoformat() if t.done else None
 
     def update_task(self, task_id: str, **kw) -> None:
+        if "title" in kw:
+            kw["title"] = _named(kw["title"], "task")
         with self.editing():
             for t in self.tasks:
                 if t.id == task_id:
@@ -879,13 +902,16 @@ class Store:
 
     def add_routine(self, title: str, **kw) -> Routine:
         kw.setdefault("created", datetime.now().isoformat(timespec="seconds"))
+        title = _named(title, "routine")
         with self.editing():
-            r = Routine(title=title.strip(), **kw)
+            r = Routine(title=title, **kw)
             self.routines.append(r)
             self.refresh_day()
         return r
 
     def update_routine(self, routine_id: str, **kw) -> None:
+        if "title" in kw:
+            kw["title"] = _named(kw["title"], "routine")
         with self.editing():
             for r in self.routines:
                 if r.id == routine_id:

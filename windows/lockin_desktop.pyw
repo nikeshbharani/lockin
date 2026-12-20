@@ -35,7 +35,7 @@ for p in (HERE, HERE.parent / "shared"):
         break
 
 from lockin_core import (DAY_NAMES, PRIORITIES, DayEntry, DayRecord, Routine, Store, Task,  # noqa: E402
-                         date_example, default_data_dir, fmt_stamp, parse_time, plan_date, reminder_text,
+                         clean_title, date_example, default_data_dir, fmt_stamp, parse_time, plan_date, reminder_text,
                          upcoming_heading)
 from lockin_core import History as UndoHistory  # noqa: E402
 from lockin_history import Damaged, NewerVersion, StorageError  # noqa: E402
@@ -828,7 +828,7 @@ class Editor(Sheet):
         store = self.app.store
         order = store.date_order
         try:
-            title = self.title.get().strip()
+            title = clean_title(self.title.get())
             if not title:
                 raise ValueError("Give it a name first")
             tm = parse_time(self.time.get())
@@ -2862,7 +2862,7 @@ def toast(title: str, body: str) -> None:
                              env={**os.environ, "LOCKIN_TOAST": xml},
                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         else:
-            subprocess.Popen(["notify-send", "-a", "LockIN", title, body])
+            subprocess.Popen(["notify-send", "-a", "LockIN", "--", title, body])
     except OSError:
         pass  # the in-app popup is still shown
 

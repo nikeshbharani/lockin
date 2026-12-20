@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import curses
+import html
 import json
 import os
 import shutil
@@ -36,7 +37,7 @@ for p in (HERE, HERE.parent / "shared"):
         break
 
 from lockin_core import (DAY_NAMES, PRIORITIES, REPEAT_LABELS, REPEATS, DayEntry, DayRecord, History,  # noqa: E402
-                         Routine, Store, Task, date_example, fmt_stamp, parse_time, plan_date,
+                         Routine, Store, Task, clean_title, date_example, fmt_stamp, parse_time, plan_date,
                          reminder_text, upcoming_heading, ORDER_NAMES, default_data_dir, detect_date_order)
 from lockin_history import Damaged, NewerVersion, StorageError  # noqa: E402
 
@@ -385,7 +386,7 @@ def task_form(task: Task | None, shown: str = "", order: str = "dmy") -> Form:
 
 def validate_task(v: dict, task: Task | None = None, shown: str = "", order: str = "dmy") -> dict:
     """`task`/`shown` when editing: a date field left as shown keeps the task's date, even a passed one."""
-    title = v["title"].strip()
+    title = clean_title(v["title"])
     if not title:
         raise ValueError("Give the task a name")
     tm = parse_time(v["time"])
@@ -413,7 +414,7 @@ def routine_form(r: Routine | None, order: str = "dmy") -> Form:
 
 def validate_routine(v: dict, routine: Routine | None = None, order: str = "dmy") -> dict:
     """`routine` when editing: its one-date date left as it was is kept, even if that day has passed."""
-    title = v["title"].strip()
+    title = clean_title(v["title"])
     if not title:
         raise ValueError("Give the routine a name")
     repeat = REPEATS[v["repeat"]]
@@ -1387,8 +1388,10 @@ def notify_trouble(text: str) -> None:
 
 
 def notify(store: Store) -> int:
+    """Show the reminders that are due. Returns how many were shown: only those count as sent, so one that
+    failed is tried again at the next check (within Store.REMIND_WINDOW)."""
     store.refresh_day()
-    due = store.due_reminders()
+    due, shown = store.due_reminders(), []
     icon = app_icon()
     for t in due:
         title, body = reminder_text(t)
@@ -1399,12 +1402,17 @@ def notify(store: Store) -> int:
                 cmd = ["notify-send", "-a", "LockIN", "-u", "normal", "-t", str(POPUP_MS)]
             if icon:
                 cmd += ["-i", str(icon)]  # without it the notification shows a letter "L" placeholder
-            subprocess.run(cmd + [title, body], check=False)
+            # "--": what follows is text, even if it starts with a dash ("-5kg goal")
+            r = subprocess.run(cmd + ["--", title, body], stderr=subprocess.PIPE, text=True, errors="replace", check=False)
+            if r.returncode:
+                store.log.report(RuntimeError(f"reminder “{title}” couldn't be shown: {r.stderr.strip()}"))
+                continue
         else:
             print(f"\a⏰ {title} ({body})")
-    if due:
-        store.mark_reminded(due)
-    return len(due)
+        shown.append(t)
+    if shown:
+        store.mark_reminded(shown)
+    return len(shown)
 
 
 UNIT_DIR = Path.home() / ".config" / "systemd" / "user"
@@ -1481,7 +1489,25 @@ def waybar(store: Store) -> None:
     nxt = next(iter(left), None)
     text = f"🔒 {len(tasks) - len(left)}/{len(tasks)}" + (f" · {nxt.title[:24]}" if nxt else "")
     tip = "\n".join(f"{'✓' if t.done else '•'} {t.time or '     '}  {t.title}" for t in tasks) or "Nothing today"
+    text, tip = html.escape(text, quote=False), html.escape(tip, quote=False)  # Waybar reads both as Pango markup
     print(json.dumps({"text": text, "tooltip": tip, "class": "done" if not left else "pending"}))
+
+
+def parse_days(text: str) -> list[int]:
+    """'mon,wed,fri' -> [0, 2, 4]. Longer names work too: 'Monday', 'tues', 'sundays'."""
+    names = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+    days = set()
+    for part in text.lower().split(","):
+        if not part.strip():
+            continue
+        word = part.strip().rstrip("s")  # tues, sundays
+        day = next((i for i, n in enumerate(names) if len(word) >= 3 and n.startswith(word)), None)
+        if day is None:
+            raise ValueError(f"Can't read day '{part.strip()}'. Use days like mon,wed,fri")
+        days.add(day)
+    if not days:
+        raise ValueError("Pick at least one day. Use days like mon,wed,fri")
+    return sorted(days)
 
 
 def main(argv=None) -> None:
@@ -1585,11 +1611,11 @@ def run_command(args) -> None:
             tm = parse_time(args.time) if args.time else None
             kw = dict(repeat=args.repeat or "daily", priority=PRI_ARG[args.priority],
                       time=tm, remind=not args.no_remind and bool(tm))  # no time, nothing to remind at
-            if args.days:
-                kw["repeat"] = "days"
-                kw["days"] = sorted({[n.lower() for n in DAY_NAMES].index(x.strip()[:3].lower())
-                                     for x in args.days.split(",") if x.strip()})
-            if args.on:
+            if args.days is not None:
+                kw["repeat"], kw["days"] = "days", parse_days(args.days)
+            if args.on is not None:
+                if not args.on.strip():
+                    raise ValueError("Pick a date for a one-date routine")
                 kw["repeat"], kw["date"] = "once", plan_date(args.on, order=store.date_order)
             rt = store.add_routine(" ".join(args.title), **kw)
             print(f"Routine saved: {rt.title} — {rt.describe()}")

@@ -216,10 +216,12 @@ use at once. A database from a newer LockIN is refused, not changed: update Lock
 ## Tests
 
 ```bash
-cd shared && python3 -m unittest -v
+(cd shared && python3 -m unittest -v)
+(cd terminal && python3 -m unittest -v)
 ```
 
 `test_lockin_storage` covers `lockin.db` itself: the move from `data.json`, damage and restoring, backups, failed saves
 and several processes at once. `test_lockin_core` covers parsing, every repeat rule, once-per-day spawning, delete-stays-deleted, carry-over,
 sorting, reminders and undo. `test_lockin_history` covers the record: events for every kind of change,
 closing a day (done, missed, carried, paused), estimated days, the yearly backup and export.
+`test_lockin_terminal` covers the `lockin` commands: reminders, Waybar and what they refuse.
