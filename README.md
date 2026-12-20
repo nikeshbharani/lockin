@@ -60,6 +60,7 @@ third, ticked and struck through.
 | `p` | cycle priority | |
 | `←` / `→`, `Tab` | switch tab | switch tab |
 | `↑↓` / `jk` | move (wraps around at the ends) | the same |
+| mouse wheel, trackpad | scroll (stops at the ends) | the same |
 | `PgUp` / `PgDn` | move a screenful (stops at the ends) | the same |
 | `?` / `F1` | the shortcuts list (again closes it) | the same |
 | `q` | quit | quit |
@@ -87,6 +88,8 @@ same in the shell.
 
 The top bar shows your **streak**: days in a row with at least one task finished. It goes up with the day's first
 tick, and a day you haven't finished anything on yet doesn't break it until it's over. Very narrow terminals leave it out.
+
+To select text with the mouse, hold `Shift` while dragging: LockIN uses the mouse for scrolling.
 
 Undo goes back over your last 5 changes (adds, edits, deletes, ticks, pauses), until you quit or the day ends.
 

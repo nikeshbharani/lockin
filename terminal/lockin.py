@@ -522,6 +522,8 @@ class Sheet:
                 self.top += 1  # draw() keeps it in range
             elif ch in (curses.KEY_UP, "k"):
                 self.top -= 1
+            elif ch == curses.KEY_MOUSE:
+                self.top += wheel_rows()
             elif ch in (curses.KEY_NPAGE, curses.KEY_PPAGE):
                 self.top += 8 if ch == curses.KEY_NPAGE else -8
             elif ch in (curses.KEY_HOME, "g"):
@@ -680,6 +682,30 @@ class DoneBack:
 def wrap(i: int, n: int) -> int:
     """Row `i` of a list of `n`, going round at the ends: ↑ on the first row is the last, ↓ on the last the first."""
     return i % n if n else 0
+
+
+WHEEL_UP = curses.BUTTON4_PRESSED
+WHEEL_DOWN = getattr(curses, "BUTTON5_PRESSED", 0x200000)  # (Python has the name from 3.10)
+WHEEL_ROWS = 3
+
+
+def wheel_on() -> None:
+    """Ask for wheel and trackpad scrolling as such. Otherwise terminals turn it into ↑ ↓ presses, which go round
+    at the ends of a list. Where there's no mouse, this does nothing."""
+    try:
+        curses.mousemask(WHEEL_UP | WHEEL_DOWN)
+        curses.mouseinterval(0)
+    except curses.error:
+        pass
+
+
+def wheel_rows() -> int:
+    """After a KEY_MOUSE: how many rows to scroll, up being negative."""
+    try:
+        buttons = curses.getmouse()[4]
+    except curses.error:
+        return 0
+    return -WHEEL_ROWS if buttons & WHEEL_UP else WHEEL_ROWS if buttons & WHEEL_DOWN else 0
 
 
 class App:
@@ -1241,7 +1267,22 @@ class App:
             if it.id in ids:
                 self.sel[self.tab] = i
 
+    def scroll(self, rows: int) -> None:
+        """The wheel or trackpad: move that many rows, stopping at the ends (↑ ↓ go round instead)."""
+        stop = lambda sel, n: max(0, min(sel + rows, n - 1))  # noqa: E731
+        if self.tab == 0 and self.view == "history":
+            self.hist_sel = stop(self.hist_sel, len(self.history_tasks()))
+        elif self.tab == 0 and self.view == "upcoming":
+            self.up_sel = stop(self.up_sel, len(self.upcoming_tasks()))
+        else:
+            self.sel[self.tab] = stop(self.sel[self.tab], len(self.items()))
+
     def handle(self, ch) -> bool:
+        if ch == curses.KEY_MOUSE:
+            rows = wheel_rows()
+            if not self.confirm:  # (scrolling doesn't answer a question)
+                self.scroll(rows)
+            return True
         items = self.items()
         cur = items[self.sel[self.tab]] if items else None
         if self.confirm:
@@ -1417,6 +1458,7 @@ def run_tui(store: Store) -> None:
     def main(scr):
         Colors.init()
         scr.keypad(True)
+        wheel_on()
         App(scr, store).run()
 
     store.source = "tui"
