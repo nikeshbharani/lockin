@@ -13,7 +13,7 @@ A simple daily checklist with routines. Open it and you see **today's tasks, in 
 | Linux terminal | `terminal/` | Python 3 + curses (standard library only) |
 | Windows desktop | `windows/` | Python 3 + Tkinter, built to a single `.exe` |
 
-Both apps share the same core (`shared/lockin_core.py`) and keep everything in one SQLite database, `lockin.db`:
+Both apps share the same core (`shared/`) and keep everything in one SQLite database, `lockin.db`:
 your board, routines and settings, and a record of everything that happens (tasks added, edited, ticked, missed,
 deleted; routines paused; and more), which feeds History and future insights. Its tables and every field are
 described in [docs/history-db.md](docs/history-db.md). The file is the same on Linux and Windows.
@@ -236,8 +236,7 @@ use at once. A database from a newer LockIN is refused, not changed: update Lock
 ## Tests
 
 ```bash
-(cd shared && python3 -m unittest -v)
-(cd terminal && python3 -m unittest -v)
+python3 -m unittest      # from the repo's folder; add -v to list them
 ```
 
 `test_lockin_storage` covers `lockin.db` itself: the move from `data.json`, damage and restoring, backups, failed saves

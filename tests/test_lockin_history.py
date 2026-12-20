@@ -1,4 +1,4 @@
-"""Run: python3 -m unittest shared/test_lockin_history.py (or from shared/: python3 -m unittest)"""
+"""Run from the repo's folder: python3 -m unittest tests.test_lockin_history"""
 import json
 import random
 import sqlite3
@@ -8,7 +8,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from lockin_core import History, Routine, Store, Task
-from lockin_history import DB_NAME, HistoryLog
+from lockin_db import DB_NAME
 
 THU = date(2026, 12, 3)
 WED = THU - timedelta(days=1)

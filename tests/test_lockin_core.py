@@ -1,4 +1,4 @@
-"""Run: python3 -m unittest shared/test_lockin_core.py"""
+"""Run from the repo's folder: python3 -m unittest tests.test_lockin_core"""
 import json
 import os
 import sys
@@ -7,9 +7,11 @@ import unittest
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from lockin_core import (History, Routine, Store, Task, fmt_stamp, ordinal, parse_date, parse_time,
-                         plan_date, reminder_text, sort_routines, sort_tasks, upcoming_heading)
 import lockin_core
+import lockin_dates
+from lockin_core import History, Routine, Store, Task, reminder_text, sort_routines, sort_tasks
+from lockin_dates import fmt_stamp, ordinal, parse_date, parse_time, plan_date, upcoming_heading
+from tests import SHARED
 
 THU = date(2026, 12, 3)   # Thursday
 SAT = date(2026, 12, 5)   # Saturday
@@ -153,8 +155,8 @@ class PlanDateTests(unittest.TestCase):
         # 'today' is the local day by the clock, the same day the Today tab is built from (see refresh_day):
         # just after midnight in Tokyo it is already the 4th there while UTC is still on the 3rd
         import os, subprocess, sys
-        code = ("import sys; sys.path.insert(0, %r); from lockin_core import plan_date; "
-                "from datetime import date; print(plan_date('today'), date.today())") % str(Path(__file__).parent)
+        code = ("import sys; sys.path.insert(0, %r); from lockin_dates import plan_date; "
+                "from datetime import date; print(plan_date('today'), date.today())") % str(SHARED)
         for tz in ("Asia/Tokyo", "Pacific/Kiritimati", "Pacific/Pago_Pago", "UTC"):
             out = subprocess.run([sys.executable, "-c", code], env={**os.environ, "TZ": tz},
                                  capture_output=True, text=True, check=True).stdout.split()
@@ -429,14 +431,14 @@ class DateOrderTests(Base):
         from unittest import mock
         clean = {k: v for k, v in os.environ.items() if k not in ("LC_ALL", "LC_TIME", "LANG")}
         with mock.patch.dict(os.environ, {**clean, **env}, clear=True), mock.patch.object(sys, "platform", "linux"):
-            lockin_core.detect_date_order.cache_clear()
+            lockin_dates.detect_date_order.cache_clear()
             try:
-                return lockin_core.detect_date_order()
+                return lockin_dates.detect_date_order()
             finally:
-                lockin_core.detect_date_order.cache_clear()
+                lockin_dates.detect_date_order.cache_clear()
 
     def test_patterns(self):
-        o = lockin_core._order_of
+        o = lockin_dates._order_of
         # POSIX (nl_langinfo) and Windows (short date) patterns
         for pat, want in [("%m/%d/%Y", "mdy"), ("%d/%m/%y", "dmy"), ("%d.%m.%Y", "dmy"), ("%Y-%m-%d", "ymd"),
                           ("%Y年%m月%d日", "ymd"), ("%e %b %Y", "dmy"), ("%-m/%-d/%y", "mdy"),
@@ -495,7 +497,7 @@ class DateOrderTests(Base):
 
     def test_setting_overrides_region(self):
         st = self.store
-        self.assertEqual(st.date_order, lockin_core.detect_date_order()[0])  # auto by default
+        self.assertEqual(st.date_order, lockin_dates.detect_date_order()[0])  # auto by default
         st.set_date_order("mdy")
         self.assertEqual(Store(st.path).date_order, "mdy")  # saved
         st.set_date_order("dmy")
@@ -505,7 +507,7 @@ class DateOrderTests(Base):
         with self.assertRaises(ValueError):
             st.set_date_order("dym")
         st.settings["date_order"] = "nonsense"  # hand-edited: ignored, region used
-        self.assertEqual(st.date_order, lockin_core.detect_date_order()[0])
+        self.assertEqual(st.date_order, lockin_dates.detect_date_order()[0])
 
 
 class UpcomingTests(Base):

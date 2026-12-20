@@ -34,11 +34,12 @@ for p in (HERE, HERE.parent / "shared"):
         sys.path.insert(0, str(p))
         break
 
-from lockin_core import (DAY_NAMES, PRIORITIES, DayEntry, DayRecord, Routine, Store, Task,  # noqa: E402
-                         clean_title, date_example, day_name, days_ago, effect_text, default_data_dir, fmt_stamp, parse_time, plan_date, reminder_text,
-                         upcoming_heading)
+from lockin_core import (PRIORITIES, DayEntry, DayRecord, Routine, Store, Task, clean_title,  # noqa: E402
+                         default_data_dir, reminder_text)
 from lockin_core import History as UndoHistory  # noqa: E402
-from lockin_history import Damaged, NewerVersion, StorageError  # noqa: E402
+from lockin_dates import (DAY_NAMES, date_example, day_name, days_ago, effect_text, fmt_stamp,  # noqa: E402
+                          parse_time, plan_date, upcoming_heading)
+from lockin_db import Damaged, NewerVersion, StorageError  # noqa: E402
 
 IS_WIN = sys.platform.startswith("win")
 

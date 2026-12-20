@@ -9,7 +9,7 @@ A change to the board and the event that records it are saved in one transaction
 process writes at a time; others wait a few milliseconds.
 
 The database is SQLite, which is built into Python, so nothing extra needs installing. The code is in
-`shared/lockin_history.py`, and every LockIN app (terminal board, `lockin` commands, the reminder timer,
+`shared/lockin_db.py`, and every LockIN app (terminal board, `lockin` commands, the reminder timer,
 the Windows app) writes to it through the shared core.
 
 ## Contents
@@ -290,7 +290,7 @@ These need new features to collect, not new columns:
 ## Changing the schema
 
 - **New data point:** add a column with an empty default (old rows keep working), bump `SCHEMA_VERSION`
-  in `lockin_history.py`, add the upgrade step for older files, and document the column here. A rare,
+  in `lockin_db.py`, add the upgrade step for older files, and document the column here. A rare,
   one-off detail can go in `events.changes` instead, which needs no schema change.
 - **New action, source or outcome:** add it to the lists in this file. The columns are plain text, so the
   database needs no change.

@@ -1,0 +1,677 @@
+"""LockIN's terminal screens, the parts: colours, text drawing, the add/edit forms and the pop-up boxes."""
+from __future__ import annotations
+
+import curses
+import unicodedata
+from datetime import date, timedelta
+
+from lockin_core import REPEAT_LABELS, REPEATS, Routine, Store, Task, clean_title
+from lockin_dates import DAY_NAMES, date_example, day_name, days_ago, effect_text, fmt_stamp, parse_time, plan_date
+
+
+class Colors:
+    ACCENT = 1
+    HIGH = 2
+    MED = 3
+    LOW = 4
+    DIM = 5
+    SEL = 6
+    OK = 7
+    BAR = 8
+    ACCENT_BAR = 9   # accent text on the top bar / form background
+    OK_BAR = 10
+    HIGH_BAR = 11
+    OK_SEL = 12      # green tick on the selected row
+
+    # A curses colour pair is stored in the attribute bits, so `cp(A) | cp(B)` silently becomes
+    # some other (often undefined → black-on-black) pair. Every combination needs its own pair.
+
+    @staticmethod
+    def init() -> None:
+        curses.start_color()
+        try:
+            curses.use_default_colors()
+            bg = -1
+        except curses.error:
+            bg = curses.COLOR_BLACK
+        many = curses.COLORS >= 256
+        curses.init_pair(Colors.ACCENT, 141 if many else curses.COLOR_MAGENTA, bg)
+        curses.init_pair(Colors.HIGH, 203 if many else curses.COLOR_RED, bg)
+        curses.init_pair(Colors.MED, 221 if many else curses.COLOR_YELLOW, bg)
+        curses.init_pair(Colors.LOW, 117 if many else curses.COLOR_CYAN, bg)
+        curses.init_pair(Colors.DIM, 244 if many else curses.COLOR_WHITE, bg)
+        curses.init_pair(Colors.SEL, curses.COLOR_WHITE, 237 if many else curses.COLOR_BLUE)
+        curses.init_pair(Colors.OK, 114 if many else curses.COLOR_GREEN, bg)
+        bar_bg = 235 if many else curses.COLOR_BLACK
+        sel_bg = 237 if many else curses.COLOR_BLUE
+        curses.init_pair(Colors.BAR, 250 if many else curses.COLOR_WHITE, bar_bg)
+        curses.init_pair(Colors.ACCENT_BAR, 141 if many else curses.COLOR_MAGENTA, bar_bg)
+        curses.init_pair(Colors.OK_BAR, 114 if many else curses.COLOR_GREEN, bar_bg)
+        curses.init_pair(Colors.HIGH_BAR, 203 if many else curses.COLOR_RED, bar_bg)
+        curses.init_pair(Colors.OK_SEL, 114 if many else curses.COLOR_GREEN, sel_bg)
+
+
+def cp(n: int) -> int:
+    return curses.color_pair(n)
+
+
+def cwidth(ch: str) -> int:
+    """Screen columns a character takes: 0 for combining marks (like the strikethrough stroke), 2 for wide
+    characters (Chinese, Japanese, Korean, most emoji), else 1."""
+    if unicodedata.combining(ch):
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+
+
+def clip(text: str, n: int) -> str:
+    """As much of text as fits in n screen columns."""
+    out, seen = [], 0
+    for ch in text:
+        w = cwidth(ch)
+        if seen + w > n:
+            break
+        seen += w
+        out.append(ch)
+    return "".join(out)
+
+
+def vlen(text: str) -> int:
+    """Screen columns text takes."""
+    return sum(cwidth(ch) for ch in text)
+
+
+def fit(text: str, n: int) -> str:
+    """text cut to n screen columns, ending in … when it had to be cut."""
+    return text if vlen(text) <= n else clip(text, max(0, n - 1)) + "…"
+
+
+def strike(text: str) -> str:
+    """Strikethrough via U+0336 (combining long stroke): curses has no strikethrough attribute."""
+    return "".join(ch + "\u0336" for ch in text)
+
+
+def put(win, y: int, x: int, text: str, attr: int = 0) -> None:
+    h, w = win.getmaxyx()
+    if y < 0 or y >= h or x >= w:
+        return
+    text = clip(text, max(0, w - x - (1 if y == h - 1 else 0)))
+    try:
+        win.addstr(y, x, text, attr)
+    except curses.error:
+        pass
+
+
+class Field:
+    def __init__(self, key, label, kind, value, options=None, visible=lambda f: True, hint="",
+                 beside=False, placeholder="", help=""):
+        self.key, self.label, self.kind, self.value = key, label, kind, value
+        self.options = options or []
+        self.visible = visible
+        self.hint = hint
+        self.beside = beside          # may sit to the right of the text field above it
+        self.placeholder = placeholder  # shown in the empty input line, e.g. --:--
+        self.help = help                # shown in the form's help line while this field is active
+        self.cursor = len(value) if isinstance(value, str) else 0
+        self.left = 0                   # text: the first letter shown, when it's longer than the box
+        self.mark: int | None = None    # text: where the selection started; it runs from here to the cursor
+
+    def slide(self, width: int) -> int:
+        """The first letter to show in a box this wide: the text only moves when the cursor would leave the box."""
+        self.left = max(self.cursor - width + 1, min(self.left, self.cursor, max(0, len(self.value) - width + 1)))
+        return self.left
+
+    # ---- selecting in a text box (Shift with ←→, Home, End) ----
+    SELECT = {curses.KEY_SLEFT: -1, curses.KEY_SRIGHT: 1, curses.KEY_SHOME: -10 ** 6, curses.KEY_SEND: 10 ** 6}
+
+    def selected(self) -> tuple[int, int] | None:
+        """(start, end) of the selection, if there is one."""
+        if self.mark is None or self.mark == self.cursor:
+            return None
+        return min(self.mark, self.cursor), max(self.mark, self.cursor)
+
+    def select(self, step: int) -> None:
+        if self.mark is None:
+            self.mark = self.cursor
+        self.cursor = max(0, min(len(self.value), self.cursor + step))
+
+    def delete_selected(self) -> bool:
+        sel, self.mark = self.selected(), None
+        if sel:
+            self.value, self.cursor = self.value[:sel[0]] + self.value[sel[1]:], sel[0]
+        return bool(sel)
+
+
+class Form:
+    """Small modal form. ↑/↓ or Tab move, ←/→ change a choice, Space toggles, Enter saves, Esc cancels."""
+
+    WIDE = 56  # form width needed to put paired text fields side by side (terminal ≥ 60 columns)
+
+    def __init__(self, title: str, fields: list[Field], info: list[tuple[str, str]] | None = None):
+        self.title, self.fields = title, fields
+        self.info = [(k, v) for k, v in (info or []) if v]  # read-only lines under the fields
+        self.idx = 0
+        self.error = ""
+
+    def values(self) -> dict:
+        return {f.key: f.value for f in self.fields}
+
+    def shown(self) -> list[Field]:
+        vals = self.values()
+        return [f for f in self.fields if f.visible(vals)]
+
+    def rows(self, fields: list[Field], w: int) -> list[list[Field]]:
+        """Group fields into lines: a `beside` text field joins the text field above it if the form is wide enough."""
+        rows: list[list[Field]] = []
+        for f in fields:
+            prev = rows[-1] if rows else None
+            if (f.beside and f.kind == "text" and w >= self.WIDE
+                    and prev is not None and len(prev) == 1 and prev[0].kind == "text"):
+                prev.append(f)
+            else:
+                rows.append([f])
+        return rows
+
+    def draw_field(self, win, f: Field, y, lx, label_w, vx, vw, active) -> tuple[int, int] | None:
+        """Draws one field; returns the text cursor position (window coords) if it should show."""
+        lab_attr = (curses.A_BOLD | cp(Colors.ACCENT_BAR)) if active else cp(Colors.BAR)
+        put(win, y, lx, f"{f.label:<{label_w}}", lab_attr)
+        vw = max(1, vw)
+        if f.kind == "text":
+            start = f.slide(vw)
+            put(win, y, vx, f.value[start:start + vw].ljust(vw), curses.A_UNDERLINE | cp(Colors.BAR))
+            sel = f.selected() if active else None
+            if sel:
+                a, b = max(sel[0], start), min(sel[1], start + vw)
+                put(win, y, vx + vlen(f.value[start:a]), f.value[a:b], curses.A_REVERSE | cp(Colors.BAR))
+            if not f.value:
+                if f.placeholder:  # part of the input line: same underline, just dimmed
+                    put(win, y, vx, f.placeholder[:vw], curses.A_UNDERLINE | curses.A_DIM | cp(Colors.BAR))
+                elif f.hint:
+                    put(win, y, vx, f.hint[:vw], cp(Colors.BAR) | curses.A_DIM)
+            return (y, vx + f.cursor - start) if active else None
+        if f.kind == "choice":
+            label = f.options[f.value][1]
+            put(win, y, vx, f"‹ {label} ›" if active else f"  {label}  ", (curses.A_REVERSE if active else 0) | cp(Colors.BAR))
+        elif f.kind == "toggle":
+            put(win, y, vx, "[x] On" if f.value else "[ ] Off", (curses.A_REVERSE if active else 0) | cp(Colors.BAR))
+        elif f.kind == "days":
+            for d in range(7):
+                on = d in f.value
+                attr = cp(Colors.BAR) | (curses.A_BOLD if on else curses.A_DIM)
+                if active and d == f.cursor:
+                    attr |= curses.A_REVERSE
+                put(win, y, vx + d * 6, f"{'●' if on else '○'}{DAY_NAMES[d]}", attr)
+        return None
+
+    def draw(self, scr) -> None:
+        H, W = scr.getmaxyx()
+        fields = self.shown()
+        self.idx = min(self.idx, len(fields) - 1)
+        w = min(64, W - 4)
+        rows = self.rows(fields, w)
+        n = len(rows) + len(self.info)
+        gap = 2 if n * 2 + 4 <= H else 1          # squeeze the blank lines out on short terminals
+        h = n * gap + 4 + (1 if gap == 1 else 0)
+        y0, x0 = max(0, (H - h) // 2), max(0, (W - w) // 2)
+        hh = min(h, H)
+        # Repaint the board behind the form, so nothing is left over when the form shrinks
+        # (e.g. Repeat → "One date") or the terminal is resized.
+        scr.touchwin()
+        scr.noutrefresh()
+        win = curses.newwin(hh, w, y0, x0)
+        win.bkgd(" ", cp(Colors.BAR))
+        win.erase()
+        put(win, 0, 0, "╭" + "─" * (w - 2) + "╮", cp(Colors.BAR))
+        for yy in range(1, hh - 1):
+            put(win, yy, 0, "│", cp(Colors.BAR))
+            put(win, yy, w - 1, "│", cp(Colors.BAR))
+        try:
+            win.addstr(hh - 1, 0, "╰" + "─" * (w - 2) + "╯", cp(Colors.BAR))
+        except curses.error:
+            pass  # writing the bottom-right cell moves the cursor off-window; harmless
+        put(win, 0, 2, f" {self.title} ", cp(Colors.ACCENT_BAR) | curses.A_BOLD)
+        active_f = fields[self.idx]
+        cursor_pos = None
+        y = 2
+        for row in rows:
+            if len(row) == 1:
+                cells = [(row[0], 2, 10, 13, w - 16)]
+            else:  # two half-width columns; the left one stays on the usual label/value grid
+                colgap = 3
+                cw = (w - 4 - colgap) // 2
+                left, right = row
+                rx = 2 + cw + colgap
+                rlw = len(right.label) + 1
+                cells = [(left, 2, 10, 13, cw - 11),
+                         (right, rx, rlw, rx + rlw, w - 3 - rx - rlw)]
+            for f, lx, lw, vx, vw in cells:
+                pos = self.draw_field(win, f, y, lx, lw, vx, vw, f is active_f)
+                if pos:
+                    cursor_pos = (y0 + pos[0], x0 + pos[1])
+            y += gap
+        for label, value in self.info:
+            put(win, y, 2, f"{label:<10}", cp(Colors.BAR) | curses.A_DIM)
+            put(win, y, 13, value, cp(Colors.BAR) | curses.A_DIM)
+            y += gap
+        help_y = hh - 2
+        if self.error:
+            put(win, help_y - 1, 2, self.error[: w - 4], cp(Colors.HIGH_BAR) | curses.A_BOLD)
+        help_text = active_f.help or "Enter save · Esc cancel · ↑↓ move · ←→ change · Space toggle"
+        put(win, help_y, 2, help_text[: w - 4], cp(Colors.BAR) | curses.A_DIM)
+        win.noutrefresh()
+        if cursor_pos and cursor_pos[0] < y0 + hh - 1:
+            try:
+                curses.curs_set(1)
+                curses.setsyx(*cursor_pos)
+            except curses.error:
+                pass
+        else:
+            try:
+                curses.curs_set(0)
+            except curses.error:
+                pass
+        curses.doupdate()
+
+    def run(self, scr, validate) -> dict | None:
+        while True:
+            self.draw(scr)
+            try:
+                ch = scr.get_wch()
+            except curses.error:
+                # The board sets a 30 s input timeout (to notice midnight); in a form that just
+                # means "no key yet", so keep waiting instead of crashing.
+                continue
+            if ch == curses.KEY_RESIZE:
+                continue
+            fields = self.shown()
+            f = fields[self.idx]
+            if ch == "\x1b":
+                curses.curs_set(0)
+                return None
+            if ch in ("\n", "\r", curses.KEY_ENTER):
+                try:
+                    result = validate(self.values())
+                except ValueError as e:
+                    self.error = str(e)
+                    continue
+                curses.curs_set(0)
+                return result
+            self.error = ""
+            if ch in (curses.KEY_DOWN, "\t"):
+                self.idx, f.mark = (self.idx + 1) % len(fields), None
+            elif ch in (curses.KEY_UP, curses.KEY_BTAB):
+                self.idx, f.mark = (self.idx - 1) % len(fields), None
+            elif f.kind == "text" and ch in Field.SELECT:
+                f.select(Field.SELECT[ch])
+            elif f.kind == "text":
+                sel = f.selected()
+                if ch in (curses.KEY_BACKSPACE, "\x7f", "\b", curses.KEY_DC, "\x17") and f.delete_selected():
+                    continue
+                f.mark = None
+                if sel and ch in (curses.KEY_LEFT, curses.KEY_RIGHT):  # to that edge of the selection
+                    f.cursor = sel[0] if ch == curses.KEY_LEFT else sel[1]
+                elif sel and isinstance(ch, str) and ch.isprintable():
+                    f.value, f.cursor = f.value[: sel[0]] + ch + f.value[sel[1]:], sel[0] + 1
+                elif ch in (curses.KEY_BACKSPACE, "\x7f", "\b"):
+                    if f.cursor:
+                        f.value = f.value[: f.cursor - 1] + f.value[f.cursor:]
+                        f.cursor -= 1
+                elif ch == curses.KEY_DC:
+                    f.value = f.value[: f.cursor] + f.value[f.cursor + 1:]
+                elif ch == curses.KEY_LEFT:
+                    f.cursor = max(0, f.cursor - 1)
+                elif ch == curses.KEY_RIGHT:
+                    f.cursor = min(len(f.value), f.cursor + 1)
+                elif ch in (curses.KEY_HOME, "\x01"):
+                    f.cursor = 0
+                elif ch in (curses.KEY_END, "\x05"):
+                    f.cursor = len(f.value)
+                elif ch == "\x15":  # Ctrl+U clears
+                    f.value, f.cursor = "", 0
+                elif ch == "\x17":  # Ctrl+W deletes the word before the cursor, and any spaces after that word
+                    keep = f.value[: f.cursor].rstrip(" ")
+                    keep = keep[: keep.rfind(" ") + 1]
+                    f.value, f.cursor = keep + f.value[f.cursor:], len(keep)
+                elif isinstance(ch, str) and ch.isprintable():
+                    f.value = f.value[: f.cursor] + ch + f.value[f.cursor:]
+                    f.cursor += 1
+            elif f.kind == "choice":
+                if ch in (curses.KEY_RIGHT, " ", "l"):
+                    f.value = (f.value + 1) % len(f.options)
+                elif ch in (curses.KEY_LEFT, "h"):
+                    f.value = (f.value - 1) % len(f.options)
+            elif f.kind == "toggle":
+                if ch in (" ", curses.KEY_LEFT, curses.KEY_RIGHT, "x"):
+                    f.value = not f.value
+            elif f.kind == "days":
+                if ch in (curses.KEY_RIGHT, "l"):
+                    f.cursor = (f.cursor + 1) % 7
+                elif ch in (curses.KEY_LEFT, "h"):
+                    f.cursor = (f.cursor - 1) % 7
+                elif ch in (" ", "x"):
+                    f.value = sorted(set(f.value) ^ {f.cursor})
+                elif isinstance(ch, str) and ch in "1234567":
+                    f.value = sorted(set(f.value) ^ {int(ch) - 1})
+
+
+PRI_OPTS = [(1, "High"), (2, "Medium"), (3, "Low")]
+REPEAT_OPTS = [(r, REPEAT_LABELS[r]) for r in REPEATS]
+
+
+def edit_date(iso: str) -> str:
+    """How an existing task's date appears in the edit form: words for today/tomorrow, else the ISO date
+    (unambiguous: '01/12' on an overdue task would parse as next year)."""
+    today = date.today()
+    if iso == today.isoformat():
+        return "today"
+    if iso == (today + timedelta(days=1)).isoformat():
+        return "tomorrow"
+    return iso
+
+
+def task_form(task: Task | None, shown: str = "", order: str = "dmy") -> Form:
+    """`shown`: the date text the edit form starts with (edit_date of the task's date). `order`: how dates
+    are read (Store.date_order), for the example in the help line."""
+    t = task
+    return Form("Edit task" if t else "New task", [
+        Field("title", "Task", "text", t.title if t else "", hint="What do you need to do?"),
+        Field("priority", "Priority", "choice", [p for p, _ in PRI_OPTS].index(t.priority) if t else 1, PRI_OPTS),
+        Field("date", "Date", "text", shown if t else "",
+              placeholder="--/--", help=f"Date: today · tomorrow · fri · +3 · {date_example(order)} · empty = today"),
+        Field("time", "Time", "text", t.time or "" if t else "", placeholder="--:--",
+              help="Time: 7 · 7:30 · 0730 · 19:00 · 6pm (empty = any time)", beside=True),
+        Field("remind", "Reminder", "toggle", t.remind if t else False),
+    ], info=[("Added", fmt_stamp(t.created))] if t else None)
+
+
+def validate_task(v: dict, task: Task | None = None, shown: str = "", order: str = "dmy") -> dict:
+    """`task`/`shown` when editing: a date field left as shown keeps the task's date, even a passed one."""
+    title = clean_title(v["title"])
+    if not title:
+        raise ValueError("Give the task a name")
+    tm = parse_time(v["time"])
+    day = plan_date(v["date"], current=task.date, shown=shown, order=order) if task else \
+        plan_date(v["date"], order=order)
+    return dict(title=title, priority=PRI_OPTS[v["priority"]][0], time=tm,
+                date=day, remind=bool(v["remind"] and tm))
+
+
+def routine_form(r: Routine | None, order: str = "dmy") -> Form:
+    return Form("Edit routine" if r else "New routine", [
+        Field("title", "Task", "text", r.title if r else "", hint="e.g. One LeetCode problem"),
+        Field("repeat", "Repeat", "choice", REPEATS.index(r.repeat) if r else 0, REPEAT_OPTS),
+        Field("days", "Days", "days", list(r.days) if r else [0, 2, 4],
+              visible=lambda vals: REPEATS[vals["repeat"]] == "days"),
+        Field("date", "Date", "text", (r.date or "") if r else "", placeholder="--/--",
+              help=f"Date: tomorrow · fri · +3 · {date_example(order)} · 2026-12-25", visible=lambda vals: REPEATS[vals["repeat"]] == "once"),
+        Field("time", "Time", "text", (r.time or "") if r else "", placeholder="--:--",
+              help="Time: 7 · 7:30 · 0730 · 19:00 · 6pm (empty = any time)", beside=True),
+        Field("priority", "Priority", "choice", [p for p, _ in PRI_OPTS].index(r.priority) if r else 1, PRI_OPTS),
+        Field("remind", "Reminder", "toggle", r.remind if r else True),
+        Field("active", "Active", "toggle", r.active if r else True),
+    ])
+
+
+def validate_routine(v: dict, routine: Routine | None = None, order: str = "dmy") -> dict:
+    """`routine` when editing: its one-date date left as it was is kept, even if that day has passed."""
+    title = clean_title(v["title"])
+    if not title:
+        raise ValueError("Give the routine a name")
+    repeat = REPEATS[v["repeat"]]
+    out = dict(title=title, repeat=repeat, priority=PRI_OPTS[v["priority"]][0],
+               time=parse_time(v["time"]), remind=bool(v["remind"]), active=bool(v["active"]),
+               days=list(v["days"]) if repeat == "days" else [], date=None)
+    if repeat == "days" and not out["days"]:
+        raise ValueError("Pick at least one day (Space toggles)")
+    if repeat == "once":
+        if not v["date"].strip():
+            raise ValueError("Pick a date for a one-date routine")
+        out["date"] = plan_date(v["date"], current=routine.date, shown=routine.date or "", order=order) \
+            if routine else plan_date(v["date"], order=order)
+    if repeat == "once" and out["active"] and out["date"] < date.today().isoformat():
+        raise ValueError("That date has passed: pick a new one, or turn Active off")
+    if out["remind"] and not out["time"]:
+        raise ValueError("Reminders need a time (or turn Reminder off)")
+    return out
+
+
+# The ? sheet: two columns of (heading, [(keys, what they do)]), one under the other when there's no room.
+# Keep it in step with App.handle, history_key, upcoming_key and Form.run.
+SHORTCUTS = [
+    [("Tasks and routines", [("a", "add"), ("Space", "done · routine on/off"),
+                             ("Backspace", "done on an earlier day"), ("Enter  e", "edit"),
+                             ("d", "delete"), ("p", "change priority"), ("s", "sort by priority/time"),
+                             ("u  r", "undo · redo")]),
+     ("Move", [("↑ ↓  j k", "one row"), ("PgUp PgDn", "a screenful"), ("Home End", "first · last (g G)")])],
+    [("Go to", [("← →  Tab", "previous · next tab"), ("1  2", "Today · Routines"), ("h", "History"),
+                ("l", "Upcoming"), ("Esc", "back to the tab"), ("q", "quit")]),
+     ("While typing in a form", [("↑ ↓  Tab", "other fields"), ("Shift+← →", "select text"), ("Ctrl+W", "delete a word"),
+                                 ("Ctrl+U", "clear the field"), ("Enter", "save"), ("Esc", "cancel")])],
+]
+
+
+class Sheet:
+    """The keyboard shortcuts, over the board until a key closes it."""
+    OPEN = ("?", curses.KEY_F1)
+    COL = 35  # columns one half needs
+
+    def __init__(self):
+        self.top = 0  # first line shown, when they don't all fit
+
+    @staticmethod
+    def lines(groups) -> list[tuple]:
+        """[("head", text), ("key", keys, what), ("gap",), ...]"""
+        out: list[tuple] = []
+        for head, keys in groups:
+            out += ([("gap",)] if out else []) + [("head", head)] + [("key", *k) for k in keys]
+        return out
+
+    def draw(self, scr) -> None:
+        H, W = scr.getmaxyx()
+        wide = W - 4 >= 2 * self.COL + 6
+        cols = [self.lines(c) for c in SHORTCUTS] if wide else [self.lines(sum(SHORTCUTS, []))]
+        n = max(map(len, cols))
+        w = max(1, min(W, (2 * self.COL if wide else self.COL) + 6))
+        h = max(1, min(H, n + 5))
+        rows = max(0, h - 5) or max(0, h - 3)  # a very short terminal gives up the blank lines
+        pad = 2 if h > 5 else 1
+        self.top = max(0, min(self.top, n - rows))
+        win = curses.newwin(h, w, (H - h) // 2, (W - w) // 2)
+        win.bkgd(" ", cp(Colors.BAR))
+        win.erase()
+        put(win, 0, 0, "╭" + "─" * (w - 2) + "╮", cp(Colors.BAR))
+        for y in range(1, h - 1):
+            put(win, y, 0, "│", cp(Colors.BAR))
+            put(win, y, w - 1, "│", cp(Colors.BAR))
+        try:
+            win.addstr(h - 1, 0, "╰" + "─" * (w - 2) + "╯", cp(Colors.BAR))
+        except curses.error:
+            pass  # the bottom-right cell, as in Form.draw
+        put(win, 0, 2, fit(" Keyboard shortcuts ", w - 4), cp(Colors.ACCENT_BAR) | curses.A_BOLD)
+        for i, col in enumerate(cols):
+            x = 3 + i * self.COL
+            for y, ln in enumerate(col[self.top:self.top + rows], pad):
+                if ln[0] == "head":
+                    put(win, y, x, fit(ln[1], w - x - 2), cp(Colors.ACCENT_BAR))
+                elif ln[0] == "key":
+                    put(win, y, x, ln[1], cp(Colors.BAR) | curses.A_BOLD)
+                    put(win, y, x + 11, fit(ln[2], max(0, w - x - 13)), cp(Colors.BAR))
+        more = self.top + rows < n
+        hint = "↑↓ scroll · ? close" if more or self.top else "? or Esc to close"
+        put(win, h - 2, 3, fit(hint, w - 6), cp(Colors.BAR) | curses.A_DIM)
+        if self.top:
+            put(win, pad, w - 3, "▲", cp(Colors.BAR))
+        if more:
+            put(win, pad + rows - 1, w - 3, "▼", cp(Colors.BAR))
+        win.noutrefresh()
+        curses.doupdate()
+
+    def run(self, scr, redraw) -> None:
+        """Until it's closed. `redraw` paints the board behind it (needed when the terminal is resized)."""
+        while True:
+            self.draw(scr)
+            try:
+                ch = scr.get_wch()
+            except curses.error:
+                continue  # the input timeout: no key yet
+            if ch == curses.KEY_RESIZE:
+                redraw()
+            elif ch in self.OPEN or ch in ("\x1b", "q", "Q", " ", "\n", "\r", curses.KEY_ENTER):
+                return
+            elif ch in (curses.KEY_DOWN, "j"):
+                self.top += 1  # draw() keeps it in range
+            elif ch in (curses.KEY_UP, "k"):
+                self.top -= 1
+            elif ch in (curses.KEY_NPAGE, curses.KEY_PPAGE):
+                self.top += 8 if ch == curses.KEY_NPAGE else -8
+            elif ch in (curses.KEY_HOME, "g"):
+                self.top = 0
+            elif ch in (curses.KEY_END, "G"):
+                self.top = 10 ** 6
+
+
+class DoneBack:
+    """"Done back then" (Backspace on a task): which day was it finished? ←→ a day, ↑↓ a week, Home/End the first
+    and last possible day, or type a date. Shows what it changes before it's saved."""
+    BACK = (curses.KEY_BACKSPACE, "\x7f", "\b")
+
+    def __init__(self, store: Store, task: Task, today: date):
+        self.store, self.task, self.today = store, task, today
+        self.first = store.first_done_day(task)
+        self.day = today - timedelta(days=1)  # the late-night task: Backspace, Enter
+        self.text = self.error = ""
+
+    def move(self, days: int) -> None:
+        self.day = max(self.first, min(self.today, self.day + timedelta(days=days)))
+        self.text = ""
+
+    def typed(self) -> None:
+        """Follow what's typed so far, when it reads as a day that will do."""
+        try:
+            self.day = self.store.check_done_on(self.task, self.text, self.today)
+        except ValueError:
+            pass
+
+    def lines(self) -> list[tuple]:
+        """[(kind, ...)], the less needed ones marked to go first when the window is short."""
+        monday = self.day - timedelta(days=self.day.weekday())
+        effect = effect_text(self.day, self.store.done_on_effect(self.task, self.day, self.today), self.today)
+        return [("text", self.task.title, curses.A_BOLD), ("gap",), ("day",), ("week", monday), ("gap",),
+                *(("pair", *e) for e in effect), ("gap",), ("foot",)]
+
+    def draw(self, scr) -> None:
+        H, W = scr.getmaxyx()
+        lines = self.lines()
+        for drop in ("gap", "week", "pair", "text"):  # a short window keeps the date and the keys
+            while len(lines) + 2 + (drop == "gap") > H and any(ln[0] == drop for ln in lines):
+                lines.remove(next(ln for ln in lines if ln[0] == drop))
+        rows = sum(2 if ln[0] == "week" else 1 for ln in lines)
+        if rows + 2 > H:
+            lines = [ln for ln in lines if ln[0] != "week"]
+            rows = len(lines)
+        w, h = max(1, min(56, W)), max(1, min(H, rows + 2))
+        scr.touchwin()
+        scr.noutrefresh()
+        win = curses.newwin(h, w, (H - h) // 2, (W - w) // 2)
+        win.bkgd(" ", cp(Colors.BAR))
+        win.erase()
+        put(win, 0, 0, "╭" + "─" * (w - 2) + "╮", cp(Colors.BAR))
+        for y in range(1, h - 1):
+            put(win, y, 0, "│", cp(Colors.BAR))
+            put(win, y, w - 1, "│", cp(Colors.BAR))
+        try:
+            win.addstr(h - 1, 0, "╰" + "─" * (w - 2) + "╯", cp(Colors.BAR))
+        except curses.error:
+            pass  # the bottom-right cell, as in Form.draw
+        put(win, 0, 2, fit(" Done back then ", max(0, w - 4)), cp(Colors.ACCENT_BAR) | curses.A_BOLD)
+        room = max(0, w - 4)
+        cursor, y = None, 1
+        for ln in lines:
+            if y >= h - 1:
+                break
+            if ln[0] == "text":
+                put(win, y, 2, fit(ln[1], room), cp(Colors.BAR) | ln[2])
+            elif ln[0] == "day":
+                put(win, y, 2, fit("Done on", room), cp(Colors.ACCENT_BAR) | curses.A_BOLD)
+                if self.text:
+                    put(win, y, 12, fit(self.text, max(0, w - 15)).ljust(max(0, min(16, w - 15))), cp(Colors.BAR) | curses.A_UNDERLINE)
+                    cursor = (y, min(w - 3, 12 + vlen(self.text)))
+                else:
+                    put(win, y, 12, fit(f"‹ {day_name(self.day, self.today)} · {days_ago(self.day, self.today)} ›", max(0, w - 14)),
+                        cp(Colors.BAR) | curses.A_REVERSE)
+            elif ln[0] == "week":
+                for i in range(7):
+                    d, x = ln[1] + timedelta(days=i), 12 + i * 5
+                    if x + 4 > w - 1:
+                        break
+                    can = self.first <= d <= self.today
+                    attr = cp(Colors.BAR) | (curses.A_REVERSE if d == self.day else 0 if can else curses.A_DIM)
+                    put(win, y, x, f"{DAY_NAMES[i]:^4}", cp(Colors.BAR) | (0 if can else curses.A_DIM))
+                    if y + 1 < h - 1:
+                        put(win, y + 1, x, f"{d.day:^4}" if can else f"{'·':^4}", attr)
+                y += 1
+            elif ln[0] == "pair":
+                x = 4 + max(8, *(vlen(p[1]) for p in lines if p[0] == "pair"))
+                put(win, y, 2, ln[1], cp(Colors.BAR) | curses.A_DIM)
+                put(win, y, x, fit(ln[2], max(0, w - x - 2)), cp(Colors.OK_BAR if "→" in ln[2] else Colors.BAR))
+            elif ln[0] == "foot":
+                if self.error:
+                    put(win, y, 2, fit(self.error, room), cp(Colors.HIGH_BAR) | curses.A_BOLD)
+                else:
+                    put(win, y, 2, fit("←→ day · ↑↓ week · or type a date · Enter · Esc", room), cp(Colors.BAR) | curses.A_DIM)
+            y += 1
+        win.noutrefresh()
+        try:
+            curses.curs_set(1 if cursor else 0)
+            if cursor:
+                by, bx = win.getbegyx()
+                curses.setsyx(by + cursor[0], bx + cursor[1])
+        except curses.error:
+            pass
+        curses.doupdate()
+
+    def run(self, scr, redraw) -> date | None:
+        """The day, or None if it was cancelled."""
+        try:
+            while True:
+                self.draw(scr)
+                try:
+                    ch = scr.get_wch()
+                except curses.error:
+                    continue  # the input timeout: no key yet
+                if ch == curses.KEY_RESIZE:
+                    redraw()
+                    continue
+                if ch == "\x1b":
+                    return None
+                self.error, error = "", self.error
+                if ch in ("\n", "\r", curses.KEY_ENTER):
+                    if not self.text:
+                        return self.day
+                    try:
+                        return self.store.check_done_on(self.task, self.text, self.today)
+                    except ValueError as e:
+                        self.error = str(e)
+                elif ch in (curses.KEY_LEFT, curses.KEY_RIGHT):
+                    self.move(-1 if ch == curses.KEY_LEFT else 1)
+                elif ch in (curses.KEY_UP, curses.KEY_DOWN):
+                    self.move(-7 if ch == curses.KEY_UP else 7)
+                elif ch == curses.KEY_HOME:
+                    self.day, self.text = self.first, ""
+                elif ch == curses.KEY_END:
+                    self.day, self.text = self.today, ""
+                elif ch in self.BACK:
+                    self.text = self.text[:-1]
+                    self.typed() if self.text else None
+                elif ch in ("\x15", "\x17"):  # Ctrl+U, Ctrl+W
+                    self.text = ""
+                elif isinstance(ch, str) and ch.isprintable() and (self.text or ch != " ") and len(self.text) < 20:
+                    self.text += ch
+                    self.typed()
+                else:
+                    self.error = error
+        finally:
+            try:
+                curses.curs_set(0)
+            except curses.error:
+                pass

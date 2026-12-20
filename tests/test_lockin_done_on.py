@@ -1,4 +1,4 @@
-"""Run: python3 -m unittest shared/test_lockin_done_on.py (or from shared/: python3 -m unittest)
+"""Run from the repo's folder: python3 -m unittest tests.test_lockin_done_on
 
 Finishing a task on an earlier day: from the board (Backspace) and from a line in History."""
 import random
@@ -7,7 +7,8 @@ import unittest
 from datetime import date, timedelta
 from pathlib import Path
 
-from lockin_core import History, Routine, Store, Task, effect_text, parse_past_date, snap
+from lockin_core import History, Routine, Store, Task, snap
+from lockin_dates import effect_text, parse_past_date
 
 TODAY = date.today()
 D = lambda n: TODAY - timedelta(days=n)  # noqa: E731  (D(1) is yesterday)

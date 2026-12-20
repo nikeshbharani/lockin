@@ -1,4 +1,4 @@
-"""Run: python3 -m unittest terminal/test_lockin_terminal.py (or from terminal/: python3 -m unittest)
+"""Run from the repo's folder: python3 -m unittest tests.test_lockin_terminal
 
 The `lockin` commands: what they print, refuse and send."""
 import contextlib
@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 import lockin
+import lockin_timer
 from lockin_core import Store
 
 
@@ -45,8 +46,8 @@ class Reminders(Base):
         def run(cmd, **kw):
             calls.append(cmd)
             return subprocess.CompletedProcess(cmd, int(cmd[-2] in failing), "", "no notification service")
-        with mock.patch.object(lockin.subprocess, "run", run), \
-                mock.patch.object(lockin.shutil, "which", return_value="/usr/bin/notify-send"):
+        with mock.patch.object(lockin_timer.subprocess, "run", run), \
+                mock.patch.object(lockin_timer.shutil, "which", return_value="/usr/bin/notify-send"):
             self.run_cmd("notify")
         return calls
 

@@ -1,4 +1,4 @@
-"""Run: python3 -m unittest shared/test_lockin_storage.py (or from shared/: python3 -m unittest)
+"""Run from the repo's folder: python3 -m unittest tests.test_lockin_storage
 
 lockin.db itself: the move from data.json, damage and restoring, several processes, saves that fail."""
 import json
@@ -12,9 +12,10 @@ from datetime import date, timedelta
 from pathlib import Path
 from unittest import mock
 
-import lockin_history
+import lockin_db
 from lockin_core import History, Routine, Store, Task, snap
-from lockin_history import Damaged, NewerVersion, StorageError
+from lockin_db import Damaged, NewerVersion, StorageError
+from tests import SHARED
 
 TODAY = date.today()
 TS = TODAY.isoformat()
@@ -94,7 +95,7 @@ class MovingIn(Base):
                        (t.created + "+05:30", t.created[:10], "task", t.id, "created", "tui"))
         for r in routines:
             db.execute("INSERT INTO routines(id, title, notes, repeat, time, priority, remind, active, created_at)"
-                       " VALUES(?,?,?,?,?,?,?,?,?)", (r.id, r.title, "", lockin_history.repeat_rule(snap(r)), r.time,
+                       " VALUES(?,?,?,?,?,?,?,?,?)", (r.id, r.title, "", lockin_db.repeat_rule(snap(r)), r.time,
                                                       r.priority, int(r.remind), int(r.active), r.created))
         db.execute("INSERT INTO task_days(day, task_id, outcome) VALUES(?, 'gone', 'done')", (AGO(3),))
         db.executemany("INSERT INTO meta VALUES(?, ?)", [("schema_version", "1"), ("board_day", TS),
@@ -184,7 +185,7 @@ class MovingIn(Base):
 
     def test_interrupted_move_starts_over(self):
         self.old_files([Task(title="A")])
-        with mock.patch.object(lockin_history.HistoryLog, "_import", side_effect=KeyboardInterrupt):
+        with mock.patch.object(lockin_db.HistoryLog, "_import", side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
                 self.open()
         self.assertTrue((self.dir / "data.json").exists() and (self.dir / "lockin_history.db").exists())
@@ -393,8 +394,7 @@ class Together(Base):
             "for i in range(3): s.add_task(f'{sys.argv[3]}-{i}')")
 
     def run_all(self, n):
-        here = str(Path(__file__).resolve().parent)
-        ps = [subprocess.Popen([sys.executable, "-c", self.CODE, here, str(self.path), str(i)]) for i in range(n)]
+        ps = [subprocess.Popen([sys.executable, "-c", self.CODE, str(SHARED), str(self.path), str(i)]) for i in range(n)]
         self.assertEqual({p.wait() for p in ps}, {0})
 
     def test_many_processes_adding_at_once(self):
