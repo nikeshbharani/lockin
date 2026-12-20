@@ -37,7 +37,7 @@ for p in (HERE, HERE.parent / "shared"):
         break
 
 from lockin_core import (DAY_NAMES, PRIORITIES, REPEAT_LABELS, REPEATS, DayEntry, DayRecord, History,  # noqa: E402
-                         Routine, Store, Task, clean_title, date_example, fmt_stamp, parse_time, plan_date,
+                         Routine, Store, Task, clean_title, date_example, day_name, days_ago, effect_text, fmt_stamp, parse_time, plan_date,
                          reminder_text, upcoming_heading, ORDER_NAMES, default_data_dir, detect_date_order)
 from lockin_history import Damaged, NewerVersion, StorageError  # noqa: E402
 
@@ -438,7 +438,8 @@ def validate_routine(v: dict, routine: Routine | None = None, order: str = "dmy"
 # The ? sheet: two columns of (heading, [(keys, what they do)]), one under the other when there's no room.
 # Keep it in step with App.handle, history_key, upcoming_key and Form.run.
 SHORTCUTS = [
-    [("Tasks and routines", [("a", "add"), ("Space", "done · routine on/off"), ("Enter  e", "edit"),
+    [("Tasks and routines", [("a", "add"), ("Space", "done · routine on/off"),
+                             ("Backspace", "done on an earlier day"), ("Enter  e", "edit"),
                              ("d", "delete"), ("p", "change priority"), ("s", "sort by priority/time"),
                              ("u  r", "undo · redo")]),
      ("Move", [("↑ ↓  j k", "one row"), ("PgUp PgDn", "a screenful"), ("Home End", "first · last (g G)")])],
@@ -527,6 +528,153 @@ class Sheet:
                 self.top = 0
             elif ch in (curses.KEY_END, "G"):
                 self.top = 10 ** 6
+
+
+class DoneBack:
+    """"Done back then" (Backspace on a task): which day was it finished? ←→ a day, ↑↓ a week, Home/End the first
+    and last possible day, or type a date. Shows what it changes before it's saved."""
+    BACK = (curses.KEY_BACKSPACE, "\x7f", "\b")
+
+    def __init__(self, store: Store, task: Task, today: date):
+        self.store, self.task, self.today = store, task, today
+        self.first = store.first_done_day(task)
+        self.day = today - timedelta(days=1)  # the late-night task: Backspace, Enter
+        self.text = self.error = ""
+
+    def move(self, days: int) -> None:
+        self.day = max(self.first, min(self.today, self.day + timedelta(days=days)))
+        self.text = ""
+
+    def typed(self) -> None:
+        """Follow what's typed so far, when it reads as a day that will do."""
+        try:
+            self.day = self.store.check_done_on(self.task, self.text, self.today)
+        except ValueError:
+            pass
+
+    def lines(self) -> list[tuple]:
+        """[(kind, ...)], the less needed ones marked to go first when the window is short."""
+        monday = self.day - timedelta(days=self.day.weekday())
+        effect = effect_text(self.day, self.store.done_on_effect(self.task, self.day, self.today), self.today)
+        return [("text", self.task.title, curses.A_BOLD), ("gap",), ("day",), ("week", monday), ("gap",),
+                *(("pair", *e) for e in effect), ("gap",), ("foot",)]
+
+    def draw(self, scr) -> None:
+        H, W = scr.getmaxyx()
+        lines = self.lines()
+        for drop in ("gap", "week", "pair", "text"):  # a short window keeps the date and the keys
+            while len(lines) + 2 + (drop == "gap") > H and any(ln[0] == drop for ln in lines):
+                lines.remove(next(ln for ln in lines if ln[0] == drop))
+        rows = sum(2 if ln[0] == "week" else 1 for ln in lines)
+        if rows + 2 > H:
+            lines = [ln for ln in lines if ln[0] != "week"]
+            rows = len(lines)
+        w, h = max(1, min(56, W)), max(1, min(H, rows + 2))
+        scr.touchwin()
+        scr.noutrefresh()
+        win = curses.newwin(h, w, (H - h) // 2, (W - w) // 2)
+        win.bkgd(" ", cp(Colors.BAR))
+        win.erase()
+        put(win, 0, 0, "╭" + "─" * (w - 2) + "╮", cp(Colors.BAR))
+        for y in range(1, h - 1):
+            put(win, y, 0, "│", cp(Colors.BAR))
+            put(win, y, w - 1, "│", cp(Colors.BAR))
+        try:
+            win.addstr(h - 1, 0, "╰" + "─" * (w - 2) + "╯", cp(Colors.BAR))
+        except curses.error:
+            pass  # the bottom-right cell, as in Form.draw
+        put(win, 0, 2, fit(" Done back then ", max(0, w - 4)), cp(Colors.ACCENT_BAR) | curses.A_BOLD)
+        room = max(0, w - 4)
+        cursor, y = None, 1
+        for ln in lines:
+            if y >= h - 1:
+                break
+            if ln[0] == "text":
+                put(win, y, 2, fit(ln[1], room), cp(Colors.BAR) | ln[2])
+            elif ln[0] == "day":
+                put(win, y, 2, fit("Done on", room), cp(Colors.ACCENT_BAR) | curses.A_BOLD)
+                if self.text:
+                    put(win, y, 12, fit(self.text, max(0, w - 15)).ljust(max(0, min(16, w - 15))), cp(Colors.BAR) | curses.A_UNDERLINE)
+                    cursor = (y, min(w - 3, 12 + vlen(self.text)))
+                else:
+                    put(win, y, 12, fit(f"‹ {day_name(self.day, self.today)} · {days_ago(self.day, self.today)} ›", max(0, w - 14)),
+                        cp(Colors.BAR) | curses.A_REVERSE)
+            elif ln[0] == "week":
+                for i in range(7):
+                    d, x = ln[1] + timedelta(days=i), 12 + i * 5
+                    if x + 4 > w - 1:
+                        break
+                    can = self.first <= d <= self.today
+                    attr = cp(Colors.BAR) | (curses.A_REVERSE if d == self.day else 0 if can else curses.A_DIM)
+                    put(win, y, x, f"{DAY_NAMES[i]:^4}", cp(Colors.BAR) | (0 if can else curses.A_DIM))
+                    if y + 1 < h - 1:
+                        put(win, y + 1, x, f"{d.day:^4}" if can else f"{'·':^4}", attr)
+                y += 1
+            elif ln[0] == "pair":
+                x = 4 + max(8, *(vlen(p[1]) for p in lines if p[0] == "pair"))
+                put(win, y, 2, ln[1], cp(Colors.BAR) | curses.A_DIM)
+                put(win, y, x, fit(ln[2], max(0, w - x - 2)), cp(Colors.OK_BAR if "→" in ln[2] else Colors.BAR))
+            elif ln[0] == "foot":
+                if self.error:
+                    put(win, y, 2, fit(self.error, room), cp(Colors.HIGH_BAR) | curses.A_BOLD)
+                else:
+                    put(win, y, 2, fit("←→ day · ↑↓ week · or type a date · Enter · Esc", room), cp(Colors.BAR) | curses.A_DIM)
+            y += 1
+        win.noutrefresh()
+        try:
+            curses.curs_set(1 if cursor else 0)
+            if cursor:
+                by, bx = win.getbegyx()
+                curses.setsyx(by + cursor[0], bx + cursor[1])
+        except curses.error:
+            pass
+        curses.doupdate()
+
+    def run(self, scr, redraw) -> date | None:
+        """The day, or None if it was cancelled."""
+        try:
+            while True:
+                self.draw(scr)
+                try:
+                    ch = scr.get_wch()
+                except curses.error:
+                    continue  # the input timeout: no key yet
+                if ch == curses.KEY_RESIZE:
+                    redraw()
+                    continue
+                if ch == "\x1b":
+                    return None
+                self.error, error = "", self.error
+                if ch in ("\n", "\r", curses.KEY_ENTER):
+                    if not self.text:
+                        return self.day
+                    try:
+                        return self.store.check_done_on(self.task, self.text, self.today)
+                    except ValueError as e:
+                        self.error = str(e)
+                elif ch in (curses.KEY_LEFT, curses.KEY_RIGHT):
+                    self.move(-1 if ch == curses.KEY_LEFT else 1)
+                elif ch in (curses.KEY_UP, curses.KEY_DOWN):
+                    self.move(-7 if ch == curses.KEY_UP else 7)
+                elif ch == curses.KEY_HOME:
+                    self.day, self.text = self.first, ""
+                elif ch == curses.KEY_END:
+                    self.day, self.text = self.today, ""
+                elif ch in self.BACK:
+                    self.text = self.text[:-1]
+                    self.typed() if self.text else None
+                elif ch in ("\x15", "\x17"):  # Ctrl+U, Ctrl+W
+                    self.text = ""
+                elif isinstance(ch, str) and ch.isprintable() and (self.text or ch != " ") and len(self.text) < 20:
+                    self.text += ch
+                    self.typed()
+                else:
+                    self.error = error
+        finally:
+            try:
+                curses.curs_set(0)
+            except curses.error:
+                pass
 
 
 def wrap(i: int, n: int) -> int:
@@ -661,14 +809,14 @@ class App:
 
     # Footer hints, most useful first: the ones at the end of `drop` go first when the terminal is narrow.
     HINTS = {
-        "today": ["a add", "␣ done", "e edit", "d delete", "u/r undo/redo", "s sort", "h history",
+        "today": ["a add", "␣ done", "Bksp done earlier", "e edit", "d delete", "u/r undo/redo", "s sort", "h history",
                   "l upcoming", "Tab routines", "? keys", "q quit"],
         "routines": ["a add", "e edit", "␣ on/off", "d delete", "u/r undo/redo", "s sort", "h history", "l upcoming",
                      "Tab today", "? keys", "q quit"],
-        "history": ["↑↓ scroll", "␣ reopen task", "u/r undo/redo", "h/Esc back", "? keys", "q quit"],
+        "history": ["↑↓ scroll", "␣ reopen · mark done", "u/r undo/redo", "h/Esc back", "? keys", "q quit"],
         "upcoming": ["↑↓ move", "a add", "e edit", "d delete", "u/r undo/redo", "l/Esc back", "? keys", "q quit"],
     }
-    DROP = ["↑↓ move", "↑↓ scroll", "e edit", "s sort", "Tab routines", "Tab today", "u/r undo/redo",
+    DROP = ["↑↓ move", "↑↓ scroll", "e edit", "s sort", "Tab routines", "Tab today", "Bksp done earlier", "u/r undo/redo",
             "l upcoming", "h history", "a add", "d delete"]
 
     def key_hints(self, width: int) -> str:
@@ -694,6 +842,10 @@ class App:
 
     def history_tasks(self) -> list[DayEntry]:
         return [ln[1] for ln in self.history_lines(date.today()) if ln[0] == "task"]
+
+    def history_day(self, sel: int) -> date:
+        """The day the selected History task is listed under."""
+        return [rec.day for rec in self.store.history(date.today()) for _ in rec.entries][sel]
 
     def draw_history(self, top, bottom, W, today) -> None:
         self.hist_sel, self.hist_scroll = self.draw_days(
@@ -867,7 +1019,11 @@ class App:
             e = tasks[max(0, min(self.hist_sel, len(tasks) - 1))]
             t = next((t for t in self.store.tasks if t.id == e.task_id), None)
             if e.outcome != "done":
-                self.msg = "Only finished tasks can be reopened"
+                day = self.history_day(max(0, min(self.hist_sel, len(tasks) - 1)))
+                if self.store.entry_task(e, day) is None:
+                    self.msg = f"“{e.title}” was deleted since"
+                else:
+                    self.confirm = (f"Mark “{e.title}” as done on {day_name(day)}?", lambda: self.mark_entry(e, day))
             elif t is None:
                 self.msg = "That task is no longer on the board (finished tasks are cleared after 30 days)"
             elif not t.done:
@@ -876,6 +1032,23 @@ class App:
                 self.msg = "That routine's task for today is already on the board"
             else:
                 self.confirm = (f"Reopen “{t.title}”? It goes back on Today, unticked.", lambda: self.move_back(t))
+
+    def mark_entry(self, e: DayEntry, day: date) -> None:
+        self.do(f"“{e.title}” done on {day_name(day)}", lambda: self.store.mark_entry_done(e, day))
+        self.msg = f"“{e.title}” done on {day_name(day)}  (u to undo)"
+
+    def done_back(self, t: Task) -> None:
+        """Backspace: the task was finished on an earlier day."""
+        today = date.today()
+        if self.store.first_done_day(t) >= today:
+            self.msg = "That's today's: for an earlier day's, press h and Space on it" if t.routine_id else \
+                "You added this today, so there's no earlier day: Space marks it done"
+            return
+        day = DoneBack(self.store, t, today).run(self.scr, self.draw)
+        if day is None:
+            return
+        self.do(f"“{t.title}” done on {day_name(day)}", lambda: self.store.mark_done_on(t.id, day))
+        self.msg = f"“{t.title}” done on {day_name(day)}  (u to undo)"
 
     def move_back(self, t: Task) -> None:
         self.do(f"reopen “{t.title}”", lambda: self.store.toggle(t.id))
@@ -1145,6 +1318,8 @@ class App:
             else:
                 self.confirm = (f"Delete routine “{cur.title}” (and its unfinished task today)?",
                                 lambda: self.delete_routine(cur))
+        elif ch in DoneBack.BACK and self.tab == 0:
+            self.done_back(cur)
         elif ch in ("p",) and self.tab == 0:  # cycle priority quickly
             self.do(f"priority of “{cur.title}”",
                     lambda: self.store.update_task(cur.id, priority=cur.priority % 3 + 1))

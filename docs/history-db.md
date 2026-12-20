@@ -86,6 +86,7 @@ Rows are only ever added.
 | task | `created` | Added: typed in, or put on the board by a routine (then `source = system`). |
 | task | `edited` | Title, date, time, priority, reminder or notes changed. `changes` says which. |
 | task | `done` / `undone` | Ticked / unticked. |
+| task | `done_on` | It was marked as finished on an earlier day (`changes.done_on`; `day` is that day too). That day's `task_days` row becomes `done` and the task's later rows go; `changes.replaced` keeps them, and `changes.done_at` when it had been ticked, so taking it back restores them. `{"done_on": null}`: taken back (undone, reopened or moved to another day). Comes with a `done` event, unless the task was done already. |
 | task | `reminded` | The reminder pop-up was sent. |
 | task | `deleted` | It was removed. Its `tasks` row stays, with `deleted_at` set. If you deleted it yourself, `changes` is empty. If LockIN removed it because of a routine change, `changes` says why: `{"reason": "routine paused"}`, `"routine changed"` (it no longer runs today) or `"routine deleted"`. |
 | task | `restored` | It came back after being deleted (undo). |

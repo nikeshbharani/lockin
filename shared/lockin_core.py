@@ -211,6 +211,43 @@ def _parse_date(text: str, base: date, order: str) -> str:
     raise ValueError(f"Can't read date '{text}'. Try {date_example(order)}, tomorrow or fri")
 
 
+def parse_past_date(text: str, today: date | None = None, order: str = "dmy") -> str:
+    """The day something was finished: like parse_date, but looking back. '' and 'yesterday', 'today', '-5' (days
+    ago), 'mon' (the last Monday), '17' (the last 17th), '17/12' (the last 17 Dec), or a full date."""
+    today = today or date.today()
+    t = text.strip().lower()
+    bad = ValueError(f"Can't read '{text.strip()}'. Try -5, mon, 17 or {date_example(order)}")
+    try:
+        if t in ("", "y", "yesterday"):
+            return (today - timedelta(days=1)).isoformat()
+        if t[0] == "-" and t[1:].isdecimal():
+            return (today - timedelta(days=int(t[1:]))).isoformat()
+        for i, n in enumerate(DAY_NAMES):
+            if t[:3] == n.lower():
+                return (today - timedelta(days=(today.weekday() - i) % 7 or 7)).isoformat()
+        parts = next((t.split(sep) for sep in "/-." if sep in t), [t])
+        if len(parts) <= 2 and all(p.isdecimal() and len(p) <= 2 for p in parts):
+            n = [int(p) for p in parts]
+            if len(n) == 1:   # a day of the month: this month's, or the last month that had one
+                months = [(today.year * 12 + today.month - 1 - back) for back in range(12)]
+                tries = [(m // 12, m % 12 + 1, n[0]) for m in months]
+            else:
+                d, m = n if order == "dmy" else n[::-1]
+                tries = [(today.year - back, m, d) for back in range(9)]
+            for ymd in tries:
+                try:
+                    if (found := date(*ymd)) <= today:
+                        return found.isoformat()
+                except ValueError:
+                    continue  # no such day in that month or year
+            raise bad
+        return parse_date(t, today, order)
+    except OverflowError:
+        raise bad from None
+    except ValueError as e:
+        raise (e if e is bad or "29 Feb" in str(e) else bad) from None
+
+
 def _nearest_day_month(d: int, m: int, base: date, order: str = "dmy") -> date:
     """The date a day/month typed without a year means: the nearest one, before or after `base`.
     On 13 Dec, '11/11' is last month's (32 days back beats 333 ahead), so plan_date says it has passed,
@@ -300,6 +337,27 @@ def _add_years(d: date, years: int) -> date:
 
 def fmt_time(hhmm: str | None) -> str:
     return hhmm or "--:--"
+
+
+def day_name(d: date, today: date | None = None) -> str:
+    """'Sat 19 Dec' (the year is added when it isn't this year's)."""
+    year = "" if d.year == (today or date.today()).year else f" {d.year}"
+    return f"{DAY_NAMES[d.weekday()]} {d.day} {MONTHS[d.month - 1]}{year}"
+
+
+def days_ago(d: date, today: date | None = None) -> str:
+    n = ((today or date.today()) - d).days
+    return {0: "today", 1: "yesterday"}.get(n, f"{n} days ago")
+
+
+def effect_text(day: date, effect: tuple, today: date | None = None) -> list[tuple[str, str]]:
+    """Store.done_on_effect() in words: [('Sat 19 Dec', '3 of 5 done  →  4 of 5'), ('Streak', '6 days  →  7 days')]."""
+    (done, total), (done2, total2), (streak, streak2) = effect
+    plural = lambda n: f"{n} day{'s' * (n != 1)}"  # noqa: E731
+    of = lambda a, b: f"{a}" if b is None else f"{a} of {b}"  # noqa: E731
+    return [(day_name(day, today), f"{of(done, total)} done  →  {of(done2, total2)}" if (done, total) != (done2, total2)
+             else f"{of(done, total)} done"),
+            ("Streak", f"{plural(streak)}  →  {plural(streak2)}" if streak != streak2 else plural(streak))]
 
 
 def ordinal(n: int) -> str:
@@ -481,15 +539,16 @@ class DayEntry:
     task_id: str | None       # None: a routine day LockIN wasn't running for, so no task was ever made
     routine: bool = False
     overdue_days: int = 0
+    routine_id: str | None = None
 
     @classmethod
     def of_task(cls, t: Task, outcome: str) -> "DayEntry":
-        return cls(t.title, t.priority, t.time, outcome, t.id, bool(t.routine_id))
+        return cls(t.title, t.priority, t.time, outcome, t.id, bool(t.routine_id), routine_id=t.routine_id)
 
     @classmethod
     def of_row(cls, r: dict) -> "DayEntry":
         return cls(clean_title(str(r["title"])) or "Untitled", r["priority"] if r["priority"] in PRIORITIES else 2, r["time"], r["outcome"],
-                   r["task_id"], r["kind"] == "routine" or bool(r["routine_id"]), r["overdue_days"] or 0)
+                   r["task_id"], r["kind"] == "routine" or bool(r["routine_id"]), r["overdue_days"] or 0, r["routine_id"])
 
     def order(self):
         return ({"done": 0, "missed": 1, "carried": 2}.get(self.outcome, 3), self.priority, self.time or "99", self.title)
@@ -840,18 +899,82 @@ class Store:
                                      estimated=any(r["estimated"] for r in rows)))
         return records
 
-    def streak(self, today: date | None = None) -> int:
-        """Days in a row with at least one task finished, up to today. Today not counting yet doesn't break it."""
+    def streak(self, today: date | None = None, moved: tuple[str, date] | None = None) -> int:
+        """Days in a row with at least one task finished, up to today. Today not counting yet doesn't break it.
+        `moved`: as it would be with that task finished on that day."""
         today = today or date.today()
-        days = {self.done_day(t) for t in self.tasks if t.done}
+        skip, extra = (moved[0], {moved[1]}) if moved else (None, set())
+        days = {self.done_day(t) for t in self.tasks if t.done and t.id != skip} | extra
         with self.log.guard("read your history"):
-            days |= {date.fromisoformat(d) for d in self.log.done_days() if _iso_date(d, None)}
+            days |= {date.fromisoformat(d) for d in self.log.done_days(skip) if _iso_date(d, None)}
         d = today if today in days else today - timedelta(days=1)
         n = 0
         while d in days:
             n += 1
             d -= timedelta(days=1)
         return n
+
+    # ---------- finished on an earlier day ----------
+    @staticmethod
+    def first_done_day(t: Task) -> date:
+        """The earliest day the task can have been finished: when it was added (or, if earlier, its own day)."""
+        return date.fromisoformat(min(t.created[:10], t.date))
+
+    def check_done_on(self, t: Task, text: str, today: date | None = None) -> date:
+        """Read the day typed for "done back then" and check the task can have been finished on it."""
+        today = today or date.today()
+        day, first = date.fromisoformat(parse_past_date(text, today, self.date_order)), self.first_done_day(t)
+        if day > today:
+            raise ValueError(f"{fmt_day(day.isoformat())} hasn't come yet")
+        if day < first:
+            raise ValueError(f"Added on {fmt_day(first.isoformat())}: it can't be done before that")
+        return day
+
+    def done_on_effect(self, t: Task, day: date, today: date | None = None) -> tuple[tuple, tuple, tuple]:
+        """What finishing `t` on `day` would change: ((done, total) that day before, after, (streak before, after)).
+        total is None for a day before LockIN recorded whole days."""
+        today = today or date.today()
+        rec = next((r for r in self.history(today, max(1, (today - day).days + 1)) if r.day == day), None)
+        mine = next((e for e in rec.entries if e.task_id == t.id), None) if rec else None
+        done, total = (rec.done, rec.total) if rec else (0, 0)
+        counted = mine is not None or (day == today and any(x.id == t.id for x in self.today_tasks(today)))
+        after = (done + (mine is None or mine.outcome != "done"), total if total is None or counted else total + 1)
+        return (done, total), after, (self.streak(today), self.streak(today, moved=(t.id, day)))
+
+    def mark_done_on(self, task_id: str, day: date) -> None:
+        """The task was finished on `day`, an earlier one: History and the streak follow."""
+        with self.editing():
+            for t in self.tasks:
+                if t.id == task_id:
+                    self._finish_on(t, day)
+
+    @staticmethod
+    def _finish_on(t: Task, day: date) -> None:
+        t.done, t.done_on = True, day.isoformat()
+        t.date = min(t.date, t.done_on)  # finished before its day: it doesn't come up any more
+
+    def entry_task(self, e: DayEntry, day: date) -> Task | None:
+        """The task behind a "missed" or "carried" line of History. A missed one has left the board, and on a
+        day LockIN didn't run there never was one: then it's made. None if it was deleted since."""
+        t = next((t for t in self.tasks if t.id == e.task_id), None)
+        if t or (e.task_id is None and not e.routine_id):
+            return t
+        if e.task_id is None:
+            return Task(title=e.title, date=day.isoformat(), priority=e.priority, time=e.time,
+                        routine_id=e.routine_id, created=f"{day.isoformat()}T00:00:00")
+        with self.log.guard("read your history"):
+            saved = self.log.task(e.task_id)
+        return Task.from_dict(saved) if saved else None
+
+    def mark_entry_done(self, e: DayEntry, day: date) -> None:
+        """A "missed" or "carried" line of History was really done that day."""
+        with self.editing():
+            t = self.entry_task(e, day)
+            if t is None:
+                return
+            if not any(x.id == t.id for x in self.tasks):
+                self.tasks.append(t)
+            self._finish_on(t, day)
 
     def upcoming_tasks(self, today: date | None = None) -> list[Task]:
         """Tasks scheduled for a later day, soonest first (then by time, then priority). They join Today on
@@ -1081,6 +1204,8 @@ class History:
                     things.append(self.KINDS[kind].from_dict(new))
                 elif new is None and found:          # take it away
                     things.remove(found)
+                    if kind == "tasks" and found.routine_id and found.done and found.date < today_str():
+                        self.store._dropped[id_] = "missed"  # it was marked done from History: missed again
                 elif old and new and found:          # put the changed fields back
                     fresh = self.KINDS[kind].from_dict(new)
                     for k in new:

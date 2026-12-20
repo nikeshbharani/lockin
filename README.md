@@ -50,6 +50,7 @@ third, ticked and struck through.
 |---|---|---|
 | `a` | add task | add routine |
 | `Space` | done / not done | pause / resume |
+| `Backspace` | done on an earlier day | |
 | `Enter` or `e` | edit | edit |
 | `d` | delete | delete (asks first) |
 | `u` / `r` | undo / redo | undo / redo |
@@ -68,7 +69,14 @@ finished each day (`[✓]`), what you missed (`[✗]`, a routine's task left und
 (`[→]`), with "4 of 6 done" per day, your completion rate and your streak. Days LockIN wasn't running (laptop
 off) are filled in from your routines and marked *estimated*. It only knows
 misses from the day LockIN started recording; before that it shows how many were done. `Space` on a finished task reopens it
-(it asks first): it goes back on Today, unticked. `h` or `Esc` goes back to Today. `lockin history` prints the same in the shell.
+(it asks first): it goes back on Today, unticked. `Space` on a missed or carried one asks if you did it that day
+after all, and marks it done on that day (a routine's task for today stays to be done). `h` or `Esc` goes back to Today. `lockin history` prints the same in the shell.
+
+**Done back then** (`Backspace` on a task): for the task you finished late last night, or days ago, and forgot to
+tick. It opens on yesterday, so that's `Backspace`, `Enter`. `←→` change the day, `↑↓` the week, `Home`/`End` go to
+the day you added it and today, or type a date: `-5` (days ago), `mon` (last Monday), `17` (the last 17th), `17/12`.
+It shows what that does to the day's count and your streak before you save. History then has the task done on that
+day, and no longer carried after it.
 
 **Upcoming** (`l` on the Today tab) is the other way: tasks you've given a later date, grouped by day, soonest
 first ("Tomorrow · Tue 15 Dec", "Fri 18 Dec  in 4 days", "Tue 1 Jun 2027  in 6 months"). The year shows
@@ -157,7 +165,8 @@ Data: `~/.local/share/lockin/lockin.db` (set `LOCKIN_HOME` to use another folder
 - Click anywhere on the left of a task (the circle and around it) to finish it; click the rest of the
   task to edit it; right-click for quick actions. The little bar at the bottom says what happened, with
   **Undo**.
-- In History, click a finished task to put it back on Today. In Routines, the switch pauses one.
+- Finished something yesterday and forgot to tick it? Right-click it, **Done on…** (or `Backspace`), and pick the day.
+- In History, click a finished task to put it back on Today, or a missed or carried one to mark it done that day. In Routines, the switch pauses one.
 - **Widget** (top right): a small, always-on-top, draggable panel with today's open tasks; click one to
   tick it off. The main window goes away while the widget is up; **open** on the widget brings it back.
 - **Closing**: the window's X quits LockIN. If the widget is on screen, only the window closes and the
@@ -174,7 +183,8 @@ Data: `~/.local/share/lockin/lockin.db` (set `LOCKIN_HOME` to use another folder
 | Key | Does |
 |---|---|
 | `a` / `n` / `Ctrl+N` | new task (a routine on Routines) |
-| `Space` / `x` | done / not done; pause / resume a routine; reopen from History |
+| `Space` / `x` | done / not done; pause / resume a routine; in History, reopen or mark done that day |
+| `Backspace` | done on an earlier day |
 | `Enter` / `e` | edit |
 | `d` / `Delete` | delete (a routine asks first) |
 | `p` | cycle priority |
@@ -224,4 +234,4 @@ use at once. A database from a newer LockIN is refused, not changed: update Lock
 and several processes at once. `test_lockin_core` covers parsing, every repeat rule, once-per-day spawning, delete-stays-deleted, carry-over,
 sorting, reminders and undo. `test_lockin_history` covers the record: events for every kind of change,
 closing a day (done, missed, carried, paused), estimated days, the yearly backup and export.
-`test_lockin_terminal` covers the `lockin` commands: reminders, Waybar and what they refuse.
+`test_lockin_done_on` covers finishing a task on an earlier day, and undoing it. `test_lockin_terminal` covers the `lockin` commands: reminders, Waybar and what they refuse.

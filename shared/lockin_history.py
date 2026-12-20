@@ -720,7 +720,7 @@ class HistoryLog:
         for tid, t in after.items():
             old = before.get(tid)
             if old is None:
-                known = tx.execute("SELECT deleted_at FROM tasks WHERE id = ?", (tid,)).fetchone()
+                known = tx.execute("SELECT deleted_at, off_board, done_at FROM tasks WHERE id = ?", (tid,)).fetchone()
                 via = "routine" if t.get("routine_id") else "goal" if t.get("goal_id") else source
                 self.put_task(tx, t, created_via=via)
                 if known:  # back after being deleted (undo); a done task keeps the time it was done
@@ -730,8 +730,9 @@ class HistoryLog:
                     self.event(tx, "task", tid, "created", source, changes=t)
                 if not t.get("done"):
                     tx.execute("UPDATE tasks SET done_at = NULL WHERE id = ?", (tid,))
-                elif not known:
+                elif not known or not known["done_at"]:
                     tx.execute("UPDATE tasks SET done_at = ? WHERE id = ?", (done_stamp(t), tid))
+                    self._record_done_on(tx, t)
                 continue
             edits = {k: [old.get(k), t.get(k)] for k in t if k not in TASK_QUIET and old.get(k) != t.get(k)}
             if edits:
@@ -739,7 +740,15 @@ class HistoryLog:
             if bool(old.get("done")) != bool(t.get("done")):
                 self.event(tx, "task", tid, "done" if t.get("done") else "undone", source)
             if (old.get("done"), old.get("done_on")) != (t.get("done"), t.get("done_on")):
-                tx.execute("UPDATE tasks SET done_at = ? WHERE id = ?", (done_stamp(t) if t.get("done") else None, tid))
+                was = tx.execute("SELECT done_at FROM tasks WHERE id = ?", (tid,)).fetchone()[0]
+                if old.get("done"):
+                    was = self._take_back_done_on(tx, tid, was)
+                stamp = done_stamp(t) if t.get("done") else None
+                if stamp and was and was[:10] == stamp[:10]:
+                    stamp = was  # back to when it was first ticked (undo): the time is still known
+                tx.execute("UPDATE tasks SET done_at = ? WHERE id = ?", (stamp, tid))
+                if stamp != was:
+                    self._record_done_on(tx, t, was)
             if t.get("reminded") and not old.get("reminded"):
                 self.event(tx, "task", tid, "reminded", source)
             if edits or old != t:
@@ -750,9 +759,49 @@ class HistoryLog:
             reason = dropped.get(tid)
             if reason in QUIET_DROPS:  # missed (recorded when the day closed) or tidied: not a deletion
                 tx.execute("UPDATE tasks SET off_board = ? WHERE id = ?", (reason, tid))
+                if old.get("done") and reason == "missed":  # undoing "done on that day" from History
+                    self._take_back_done_on(tx, tid)
+                    self.event(tx, "task", tid, "undone", source)
+                    tx.execute("UPDATE tasks SET done_at = NULL WHERE id = ?", (tid,))
                 continue
             self.event(tx, "task", tid, "deleted", source, changes={"reason": reason} if reason else None)
             tx.execute("UPDATE tasks SET deleted_at = ? WHERE id = ?", (now_iso(), tid))
+
+    def _record_done_on(self, tx, t: dict, done_at: str | None = None) -> None:
+        """If the task was finished on a day that's already closed, put that day's record right: done on it, and
+        not "carried" or "missed" from then on. The rows this replaces, and when it had been ticked (`done_at`),
+        are kept in the event, so taking it back restores them exactly."""
+        day = t.get("done_on")
+        board = self.meta(tx, "board_day")
+        if not t.get("done") or not day or not board or day >= board:
+            return
+        tid, rid = t["id"], t.get("routine_id")
+        which = "((task_id = ? AND day >= ?) OR (task_id IS NULL AND routine_id = ? AND day = ?))"
+        args = (tid, day, rid, day)
+        rows = [list(r) for r in tx.execute("SELECT day, task_id, routine_id, outcome, overdue_days, estimated"
+                                            f" FROM task_days WHERE {which} ORDER BY id", args)]
+        if [(r[0], r[3]) for r in rows if r[1] == tid] == [(day, "done")]:
+            return  # already right (it was ticked that day, then reopened, and that's being undone)
+        tx.execute(f"DELETE FROM task_days WHERE {which}", args)
+        late = (date.fromisoformat(day) - date.fromisoformat(t.get("date") or day)).days
+        tx.execute("INSERT INTO task_days(day, task_id, routine_id, outcome, overdue_days) VALUES(?,?,?,'done',?)",
+                   (day, tid, rid, max(0, late)))
+        self.event(tx, "task", tid, "done_on", "system", day=day,
+                   changes={"done_on": day, "replaced": rows, "done_at": done_at})
+
+    def _take_back_done_on(self, tx, tid: str, done_at: str | None = None) -> str | None:
+        """Undo _record_done_on(), if that's how the task was finished. Returns when it had been ticked before
+        that; if it was simply ticked, `done_at`."""
+        last = tx.execute("SELECT changes FROM events WHERE entity_id = ? AND action = 'done_on' ORDER BY id DESC",
+                          (tid,)).fetchone()
+        was = json.loads(last[0] or "{}") if last else {}
+        if not was.get("done_on"):
+            return done_at
+        tx.execute("DELETE FROM task_days WHERE task_id = ? AND day >= ?", (tid, was["done_on"]))
+        tx.executemany("INSERT OR IGNORE INTO task_days(day, task_id, routine_id, outcome, overdue_days, estimated)"
+                       " VALUES(?,?,?,?,?,?)", was["replaced"])
+        self.event(tx, "task", tid, "done_on", "system", changes={"done_on": None})
+        return was["done_at"]
 
     def _diff_routines(self, tx, before: dict, after: dict, source: str) -> None:
         for rid, r in after.items():
@@ -900,9 +949,15 @@ class HistoryLog:
             ORDER BY d.day, d.id"""
         return [dict(r) for r in self.connect().execute(sql, (start, end))]
 
-    def done_days(self) -> set[str]:
-        """Every day with at least one task done."""
-        return {r[0] for r in self.connect().execute("SELECT DISTINCT day FROM task_days WHERE outcome = 'done'")}
+    def done_days(self, without: str | None = None) -> set[str]:
+        """Every day with at least one task done (not counting the task `without`)."""
+        return {r[0] for r in self.connect().execute("SELECT DISTINCT day FROM task_days WHERE outcome = 'done'"
+                                                     " AND (? IS NULL OR task_id IS NOT ?)", (without, without))}
+
+    def task(self, tid: str) -> dict | None:
+        """The task's fields, on the board or not. None if it doesn't exist or was deleted."""
+        r = self.connect().execute("SELECT * FROM tasks WHERE id = ? AND deleted_at IS NULL", (tid,)).fetchone()
+        return task_state(r) if r else None
 
     def recording_since(self) -> str | None:
         return self.meta(self.connect(), "recording_since")

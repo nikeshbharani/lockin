@@ -35,7 +35,7 @@ for p in (HERE, HERE.parent / "shared"):
         break
 
 from lockin_core import (DAY_NAMES, PRIORITIES, DayEntry, DayRecord, Routine, Store, Task,  # noqa: E402
-                         clean_title, date_example, default_data_dir, fmt_stamp, parse_time, plan_date, reminder_text,
+                         clean_title, date_example, day_name, days_ago, effect_text, default_data_dir, fmt_stamp, parse_time, plan_date, reminder_text,
                          upcoming_heading)
 from lockin_core import History as UndoHistory  # noqa: E402
 from lockin_history import Damaged, NewerVersion, StorageError  # noqa: E402
@@ -901,6 +901,122 @@ class Confirm(Sheet):
         self.on_ok()
 
 
+class DoneBack(Sheet):
+    """"Done back then" (Backspace on a task): which day was it finished? The same keys as in the terminal app:
+    ←→ a day, ↑↓ a week, or type a date."""
+    WIDTH = 420
+
+    def __init__(self, app, t: Task):
+        self.t, self.today = t, date.today()
+        self.first = app.store.first_done_day(t)
+        self.day = self.today - timedelta(days=1)  # the late-night task: Backspace, Enter
+        super().__init__(app)
+
+    def build(self, body):
+        p = self.p
+        self.label(body, "Done back then", ui.f.h).pack(anchor="w")
+        self.label(body, self.t.title, ui.f.body, p.muted, wraplength=px(self.WIDTH - 60)).pack(anchor="w", pady=(px(4), 0))
+        self.section(body, "Done on")
+        row = tk.Frame(body, bg=p.surf)
+        row.pack(fill="x")
+        Btn(row, self.pal, "‹", lambda: self.move(-1), "ghost").pack(side="left")
+        Btn(row, self.pal, "›", lambda: self.move(1), "ghost").pack(side="right")
+        self.name = self.label(row, "", ui.f.bold)
+        self.name.config(anchor="center", justify="center")
+        self.name.pack(side="left", fill="x", expand=True)
+        week = tk.Frame(body, bg=p.surf)
+        week.pack(fill="x", pady=(px(8), px(10)))
+        self.cells = []
+        for i in range(7):
+            week.columnconfigure(i, weight=1, uniform="d")
+            c = tk.Label(week, font=ui.f.small, bg=p.surf, pady=px(4), bd=0)
+            c.grid(row=0, column=i, sticky="ew")
+            c.bind("<Button-1>", lambda e, i=i: self.pick(i))
+            self.cells.append(c)
+        self.field = Field(body, self.pal, "", "Or type a date")
+        self.field.pack(fill="x")
+        self.hint(body, f"yesterday · -5 · mon · 17 · {date_example(self.app.store.date_order)}")
+        self.effect = []
+        grid = tk.Frame(body, bg=p.surf)
+        grid.pack(fill="x", pady=(px(14), 0))
+        for i in range(2):
+            k, v = self.label(grid, "", ui.f.small, p.muted), self.label(grid, "", ui.f.small_b)
+            k.grid(row=i, column=0, sticky="w", pady=px(2))
+            v.grid(row=i, column=1, sticky="w", padx=(px(16), 0))
+            self.effect.append((k, v))
+        self.err = self.label(body, "", ui.f.small_b, p.high, wraplength=px(self.WIDTH - 60))
+        self.err.pack(anchor="w", pady=(px(8), 0))
+        bar = self.buttons(body)
+        Btn(bar, self.pal, "Save", self.submit, "primary").pack(side="right")
+        Btn(bar, self.pal, "Cancel", self.close, "ghost").pack(side="right", padx=(0, px(8)))
+        self.show()
+        self.field.var.trace_add("write", lambda *_: self.typed())
+
+    def show(self):
+        p = self.p
+        self.name.config(text=f"{day_name(self.day, self.today)} · {days_ago(self.day, self.today)}")
+        monday = self.day - timedelta(days=self.day.weekday())
+        for i, c in enumerate(self.cells):
+            d = monday + timedelta(days=i)
+            can, on = self.first <= d <= self.today, d == self.day
+            c.config(text=f"{DAY_NAMES[i]}\n{d.day}", bg=p.accent if on else p.surf, cursor="hand2" if can else "",
+                     fg=p.on_accent if on else p.text if can else p.faint)
+        effect = effect_text(self.day, self.app.store.done_on_effect(self.t, self.day, self.today), self.today)
+        for (k, v), (name, text) in zip(self.effect, effect):
+            k.config(text=name)
+            v.config(text=text, fg=p.ok if "→" in text else p.text)
+
+    def move(self, days):
+        self.day = max(self.first, min(self.today, self.day + timedelta(days=days)))
+        self.clear()
+
+    def pick(self, i):
+        d = self.day - timedelta(days=self.day.weekday() - i)
+        if self.first <= d <= self.today:
+            self.day = d
+            self.clear()
+
+    def clear(self):
+        """The day was picked, not typed."""
+        self.field.var.set("")
+        self.err.config(text="")
+        self.show()
+
+    def typed(self):
+        """Follow what's typed so far, when it reads as a day that will do."""
+        if not self.field.get().strip():
+            return
+        self.err.config(text="")
+        try:
+            self.day = self.app.store.check_done_on(self.t, self.field.get(), self.today)
+        except ValueError:
+            return
+        self.show()
+
+    def focus_first(self):
+        self.field.focus()
+
+    def key(self, e):
+        step = {"Up": -7, "Down": 7}.get(e.keysym)
+        if not self.field.get():  # (while typing, ←→ move in the text)
+            step = {"Left": -1, "Right": 1, "Home": -10 ** 5, "End": 10 ** 5}.get(e.keysym, step)
+        if step:
+            self.move(step)
+            return "break"
+        return super().key(e)
+
+    def submit(self):
+        if self.field.get().strip():
+            try:
+                self.day = self.app.store.check_done_on(self.t, self.field.get(), self.today)
+            except ValueError as e:
+                self.err.config(text=str(e))
+                self.layout()
+                return
+        self.close()
+        self.app.finish_on(self.t, self.day)
+
+
 class Settings(Sheet):
     def build(self, body):
         p, app = self.p, self.app
@@ -979,7 +1095,8 @@ SHORTCUTS = [
     ]),
     ("On the selected item", [
         ("↑ ↓  ·  J K", "Move  (Home/End, G/Shift+G: first/last)"),
-        ("Space  ·  X", "Done ↔ not done · pause/resume · reopen"),
+        ("Space  ·  X", "Done ↔ not done · pause/resume · reopen or mark done"),
+        ("Backspace", "Done on an earlier day"),
         ("Enter  ·  E", "Edit"),
         ("D  ·  Delete", "Delete"),
         ("P", "Next priority"),
@@ -1082,6 +1199,7 @@ class Row:
     y0: int = 0
     y1: int = 0
     hit: tuple = ()          # (x0, y0, x1, y1) of a button drawn in the row
+    day: object = None       # entry: the day it's listed under
 
     @property
     def selectable(self) -> bool:
@@ -1410,10 +1528,32 @@ class App:
                 lambda: self.do(f"delete routine “{r.title}”", lambda: self.store.delete_routine(rid),
                                 f"Deleted routine “{r.title}”"))
 
-    def reopen(self, e: DayEntry):
+    def done_back(self, t: Task):
+        """Backspace: the task was finished on an earlier day."""
+        if self.store.first_done_day(t) >= date.today():
+            self.flash("That's today's: for an earlier day's, open History and click it" if t.routine_id else
+                       "You added this today, so there's no earlier day")
+        else:
+            DoneBack(self, t)
+
+    def finish_on(self, t: Task, day: date):
+        tid, when = t.id, day_name(day)
+        self.do(f"“{t.title}” done on {when}", lambda: self.store.mark_done_on(tid, day), f"“{t.title}” done on {when}")
+
+    def ask_mark_done(self, e: DayEntry, day: date):
+        when = day_name(day)
+        if self.store.entry_task(e, day) is None:
+            self.flash(f"“{e.title}” was deleted since")
+            return
+        Confirm(self, "Mark as done?", f"“{e.title}” was done on {when}.", "Mark done",
+                lambda: self.do(f"“{e.title}” done on {when}", lambda: self.store.mark_entry_done(e, day),
+                                f"“{e.title}” done on {when}"))
+
+    def reopen(self, e: DayEntry, day: date):
+        """A click (or Space) in History, on a line listed under `day`."""
         t = next((t for t in self.store.tasks if t.id == e.task_id), None)
         if e.outcome != "done":
-            self.flash("Only finished tasks can be reopened")
+            self.ask_mark_done(e, day)
         elif t is None:
             self.flash("That task is no longer on the board (finished tasks are cleared after 30 days)")
         elif not t.done:
@@ -1592,7 +1732,7 @@ class App:
                 rows.append(Row("head", text=day_label(rec.day, today), right=day_count(rec)))
                 if not rec.entries:
                     rows.append(Row("note", text="Nothing finished yet today"))
-                rows += [Row("entry", e) for e in rec.entries]
+                rows += [Row("entry", e, day=rec.day) for e in rec.entries]
                 any_entries = any_entries or bool(rec.entries)
             if not any_entries:
                 rows.append(Row("note", text="Finished tasks show up here, by day."))
@@ -2152,7 +2292,7 @@ class App:
             elif zone == "body":
                 self.edit(row.item)
         elif row.kind == "entry":
-            self.reopen(row.item)
+            self.reopen(row.item, row.day)
         elif row.kind == "routine":
             if zone == "switch":
                 self.toggle_routine(row.item)
@@ -2190,6 +2330,7 @@ class App:
         if row.kind in ("task", "later"):
             items = [None if row.kind == "later" else
                      ("Mark not done" if it.done else "Mark done", lambda: self.toggle(it), None),
+                     None if row.kind == "later" else ("Done on…", lambda: self.done_back(it), None),
                      ("Edit…", lambda: self.edit(it), None)]
             items += [(("✓  " if it.priority == k else "     ") + f"{n} priority",
                        lambda k=k: self.set_priority(it, k), None) for k, n in PRIORITIES.items()]
@@ -2199,7 +2340,8 @@ class App:
                      ("Resume" if not it.active else "Pause", lambda: self.toggle_routine(it), None),
                      ("Delete…", lambda: self.ask_delete_routine(it), p.high)]
         else:
-            items = [("Reopen on Today…", lambda: self.reopen(it), None)]
+            items = [("Reopen on Today…" if it.outcome == "done" else "Mark done that day…",
+                      lambda: self.reopen(it, row.day), None)]
         x = e.x_root - self.root.winfo_rootx()
         y = e.y_root - self.root.winfo_rooty()
         self.popover = Popover(self, x, y, items)
@@ -2323,14 +2465,14 @@ class App:
             elif cur.kind == "later":
                 self.not_due(it)
             elif cur.kind == "entry":
-                self.reopen(it)
+                self.reopen(it, cur.day)
             elif cur.kind == "routine":
                 self.toggle_routine(it)
             self.ensure_visible()
             return "break"
         if ks in ("Return", "KP_Enter") or ch == "e":
             if cur.kind == "entry":
-                self.reopen(it)
+                self.reopen(it, cur.day)
             else:
                 self.edit(it)
             return "break"
@@ -2339,6 +2481,9 @@ class App:
                 self.delete_task(it)
             elif cur.kind == "routine":
                 self.ask_delete_routine(it)
+            return "break"
+        if ks == "BackSpace" and cur.kind == "task":
+            self.done_back(it)
             return "break"
         if ch == "p" and cur.kind in ("task", "later"):
             self.cycle_priority(it)
