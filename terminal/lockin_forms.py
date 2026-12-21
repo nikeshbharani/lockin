@@ -132,9 +132,16 @@ class Field:
         self.mark: int | None = None    # text: where the selection started; it runs from here to the cursor
 
     def slide(self, width: int) -> int:
-        """The first letter to show in a box this wide: the text only moves when the cursor would leave the box."""
-        self.left = max(self.cursor - width + 1, min(self.left, self.cursor, max(0, len(self.value) - width + 1)))
-        return self.left
+        """The first letter to show in a box `width` columns wide: the text only moves when the cursor would leave
+        the box. Counted in screen columns, as Chinese and Japanese characters take two."""
+        v, left = self.value, min(self.left, self.cursor)
+        here = cwidth(v[self.cursor]) if self.cursor < len(v) else 1  # the letter under the cursor, or the end
+        while left < self.cursor and vlen(v[left:self.cursor]) + here > width:
+            left += 1
+        while left > 0 and vlen(v[left - 1:]) + 1 <= width:  # no gap on the right while letters hide on the left
+            left -= 1
+        self.left = left
+        return left
 
     # ---- selecting in a text box (Shift with ←→, Home, End) ----
     SELECT = {curses.KEY_SLEFT: -1, curses.KEY_SRIGHT: 1, curses.KEY_SHOME: -10 ** 6, curses.KEY_SEND: 10 ** 6}
@@ -195,17 +202,18 @@ class Form:
         vw = max(1, vw)
         if f.kind == "text":
             start = f.slide(vw)
-            put(win, y, vx, f.value[start:start + vw].ljust(vw), curses.A_UNDERLINE | cp(Colors.BAR))
+            shown = clip(f.value[start:], vw)
+            put(win, y, vx, shown + " " * (vw - vlen(shown)), curses.A_UNDERLINE | cp(Colors.BAR))
             sel = f.selected() if active else None
             if sel:
-                a, b = max(sel[0], start), min(sel[1], start + vw)
+                a, b = max(sel[0], start), min(sel[1], start + len(shown))
                 put(win, y, vx + vlen(f.value[start:a]), f.value[a:b], curses.A_REVERSE | cp(Colors.BAR))
             if not f.value:
                 if f.placeholder:  # part of the input line: same underline, just dimmed
                     put(win, y, vx, f.placeholder[:vw], curses.A_UNDERLINE | curses.A_DIM | cp(Colors.BAR))
                 elif f.hint:
                     put(win, y, vx, f.hint[:vw], cp(Colors.BAR) | curses.A_DIM)
-            return (y, vx + f.cursor - start) if active else None
+            return (y, vx + vlen(f.value[start:f.cursor])) if active else None
         if f.kind == "choice":
             label = f.options[f.value][1]
             put(win, y, vx, f"‹ {label} ›" if active else f"  {label}  ", (curses.A_REVERSE if active else 0) | cp(Colors.BAR))
