@@ -26,8 +26,16 @@ class Colors:
     # A curses colour pair is stored in the attribute bits, so `cp(A) | cp(B)` silently becomes
     # some other (often undefined → black-on-black) pair. Every combination needs its own pair.
 
+    # A terminal without colours (vt100) gets these instead: the selected row in reverse, highlights in bold
+    mono = False
+    MONO = {SEL: curses.A_REVERSE, OK_SEL: curses.A_REVERSE, HIGH: curses.A_BOLD, HIGH_BAR: curses.A_BOLD,
+            ACCENT: curses.A_BOLD, ACCENT_BAR: curses.A_BOLD, DIM: curses.A_DIM}
+
     @staticmethod
     def init() -> None:
+        if not curses.has_colors():
+            Colors.mono = True
+            return
         curses.start_color()
         try:
             curses.use_default_colors()
@@ -51,8 +59,16 @@ class Colors:
         curses.init_pair(Colors.OK_SEL, 114 if many else curses.COLOR_GREEN, sel_bg)
 
 
+def show_cursor(on) -> None:
+    """Show or hide the text cursor, if the terminal can (vt100 can't hide it)."""
+    try:
+        curses.curs_set(1 if on else 0)
+    except curses.error:
+        pass
+
+
 def cp(n: int) -> int:
-    return curses.color_pair(n)
+    return Colors.MONO.get(n, 0) if Colors.mono else curses.color_pair(n)
 
 
 def cwidth(ch: str) -> int:
@@ -261,13 +277,13 @@ class Form:
         win.noutrefresh()
         if cursor_pos and cursor_pos[0] < y0 + hh - 1:
             try:
-                curses.curs_set(1)
+                show_cursor(1)
                 curses.setsyx(*cursor_pos)
             except curses.error:
                 pass
         else:
             try:
-                curses.curs_set(0)
+                show_cursor(0)
             except curses.error:
                 pass
         curses.doupdate()
@@ -286,7 +302,7 @@ class Form:
             fields = self.shown()
             f = fields[self.idx]
             if ch == "\x1b":
-                curses.curs_set(0)
+                show_cursor(0)
                 return None
             if ch in ("\n", "\r", curses.KEY_ENTER):
                 try:
@@ -294,7 +310,7 @@ class Form:
                 except ValueError as e:
                     self.error = str(e)
                     continue
-                curses.curs_set(0)
+                show_cursor(0)
                 return result
             self.error = ""
             if ch in (curses.KEY_DOWN, "\t"):
@@ -622,7 +638,7 @@ class DoneBack:
             y += 1
         win.noutrefresh()
         try:
-            curses.curs_set(1 if cursor else 0)
+            show_cursor(1 if cursor else 0)
             if cursor:
                 by, bx = win.getbegyx()
                 curses.setsyx(by + cursor[0], bx + cursor[1])
@@ -672,6 +688,6 @@ class DoneBack:
                     self.error = error
         finally:
             try:
-                curses.curs_set(0)
+                show_cursor(0)
             except curses.error:
                 pass

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import curses
 import os
+import subprocess
 import sys
 import time
 from datetime import date
@@ -10,8 +11,8 @@ from datetime import date
 from lockin_core import DayEntry, DayRecord, History, Routine, Store, Task
 from lockin_dates import day_name, upcoming_heading
 from lockin_db import Damaged, NewerVersion, StorageError
-from lockin_forms import (Colors, DoneBack, Sheet, cp, edit_date, fit, put, routine_form, strike, task_form,
-                          validate_routine, validate_task, vlen)
+from lockin_forms import (Colors, DoneBack, Sheet, cp, edit_date, fit, put, routine_form, show_cursor, strike,
+                          task_form, validate_routine, validate_task, vlen)
 from lockin_timer import reminders_running
 
 PRI_SHORT = {1: "!!!", 2: "!! ", 3: "!  "}
@@ -743,7 +744,7 @@ class App:
         self.msg, self.msg_bad = str(e), True
 
     def run(self) -> None:
-        curses.curs_set(0)
+        show_cursor(0)
         self.msg, self.store.log.notice = self.store.log.notice, ""
         fresh = waiting = True
         while True:
@@ -824,8 +825,37 @@ def open_board() -> None:
             store = None
 
 
+def can_draw(term: str, here: bool = False) -> bool:
+    """Whether this system knows the terminal type well enough to draw the board (it can move the cursor).
+    Python sets up a terminal type only once, so after the first try (`here`), the others are tried elsewhere."""
+    if here:
+        try:
+            curses.setupterm(term, sys.stdout.fileno())
+        except curses.error:
+            return False
+        return bool(curses.tigetstr("cup"))
+    code = "import curses, sys; curses.setupterm(sys.argv[1], 1); sys.exit(0 if curses.tigetstr('cup') else 1)"
+    return subprocess.run([sys.executable, "-c", code, term], stderr=subprocess.DEVNULL, check=False).returncode == 0
+
+
+def pick_terminal() -> str:
+    """The board can't start if the system doesn't know the terminal type (common over SSH from newer terminals
+    such as kitty or Ghostty), or if it's one that can't move the cursor (dumb). Nearly every terminal today
+    understands xterm's codes, so use those instead. Returns what to tell the user, if anything."""
+    term = os.environ.get("TERM", "")
+    if can_draw(term, here=True):
+        return ""
+    for other in ("xterm-256color", "xterm", "vt100"):
+        if can_draw(other):
+            os.environ["TERM"] = other
+            return f"Terminal type “{term or 'not set'}” can't show the board, so LockIN treats your terminal as {other}"
+    return ""
+
+
 def run_tui(store: Store) -> None:
     os.environ.setdefault("ESCDELAY", "25")
+    note = pick_terminal()  # (before curses starts)
+    store.log.notice = store.log.notice or note
 
     def main(scr):
         Colors.init()
