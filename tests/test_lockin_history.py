@@ -168,13 +168,20 @@ class DayClose(Base):
         self.assertIn(("2026-12-04", task.id, None, "carried", 1, 1), fri)
         self.assertEqual(sat, [("2026-12-05", task.id, None, "carried", 2, 1)])  # no LeetCode on weekends
 
+    def test_a_task_left_open_is_a_day_row_each_night_and_no_event(self):
+        self.store.add_task("Open", date=THU.isoformat())
+        for day in (FRI, FRI + timedelta(days=1), FRI + timedelta(days=2)):
+            self.store.refresh_day(day)
+        self.assertEqual([d[3] for d in self.days()], ["carried"] * 3)
+        self.assertEqual([a for a, _ in self.events() if a == "carried"], [])
+
     def test_closing_happens_once_across_processes(self):
         self.store.add_task("Open", date=THU.isoformat())
         other = Store(self.path, source="timer")
         other.refresh_day(FRI)
         self.store.refresh_day(FRI)
         self.assertEqual(len(self.days(THU)), 1)
-        self.assertEqual([a for a, _ in self.events() if a == "carried"], ["carried"])
+        self.assertEqual([a for a, _ in self.events() if a == "carried"], [])  # a day row, not an event
         other.log.close()
 
     def test_tidying_old_done_tasks_is_not_deleting(self):
@@ -223,7 +230,7 @@ class DayClose(Base):
         fri_copies = [t for t in self.store.tasks if t.routine_id == r.id and t.date == FRI.isoformat()]
         self.assertEqual(len(fri_copies), 1)        # and no second copy on the board
         actions = [a for a, _ in self.events() if a in ("carried", "missed")]
-        self.assertEqual(sorted(actions), ["carried", "missed"])  # nothing recorded twice
+        self.assertEqual(actions, ["missed"])  # nothing recorded twice (and carrying is a day row only)
         self.assertTrue(copies)
 
     def test_a_day_closing_three_times(self):

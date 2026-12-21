@@ -900,9 +900,8 @@ class HistoryLog:
                         if row(ds, t["id"], t["routine_id"], "missed", late(t, day)):
                             self.event(tx, "task", t["id"], "missed", "system", day=ds)
                         missed.add(t["id"])
-                    else:
-                        if row(ds, t["id"], None, "carried", late(t, day)):
-                            self.event(tx, "task", t["id"], "carried", "system", day=ds)
+                    else:  # (only a day row: repeated every night it stays open, an event would say nothing new)
+                        row(ds, t["id"], None, "carried", late(t, day))
                 else:
                     continue
                 if t.get("routine_id") and t.get("date") == ds:

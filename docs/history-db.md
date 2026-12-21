@@ -91,7 +91,7 @@ Rows are only ever added.
 | task | `deleted` | It was removed. Its `tasks` row stays, with `deleted_at` set. If you deleted it yourself, `changes` is empty. If LockIN removed it because of a routine change, `changes` says why: `{"reason": "routine paused"}`, `"routine changed"` (it no longer runs today) or `"routine deleted"`. |
 | task | `restored` | It came back after being deleted (undo). |
 | task | `missed` | A routine task left unfinished when its day ended (today's copy replaces it). |
-| task | `carried` | A one-off task left unfinished when its day ended. It moves on, marked overdue. |
+| task | `carried` | Only in databases from before 21 December 2026: a one-off task left unfinished when its day ended. It was written every night the task stayed open, repeating its `task_days` row, so it's no longer recorded: see `task_days`. |
 | routine | `created`, `edited`, `deleted`, `restored` | As for tasks. `edited` covers the repeat rule, time, priority, reminder, title and notes. |
 | routine | `paused` / `resumed` | Switched off / on. |
 | routine | `completed` | A one-date routine whose date has passed. |
