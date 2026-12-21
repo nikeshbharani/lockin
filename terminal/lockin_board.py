@@ -92,6 +92,7 @@ class App:
         self.hist_scroll = 0         # History: first visible line
         self.up_sel = 0              # Upcoming: selected task
         self.up_scroll = 0           # Upcoming: first visible line
+        self.shown = None            # the id of the task or routine selected on screen
         self.day = date.today()
         self._reminders: bool | None = None
         self._reminders_checked = 0.0
@@ -175,6 +176,7 @@ class App:
         items = self.items()
         top, bottom = 4, H - 2
         sel = self.sel[self.tab] = max(0, min(self.sel[self.tab], len(items) - 1))
+        self.shown = items[sel].id if items else None  # (the next key is for this one, even after midnight)
         if self.tab == 0 and self.view == "history":
             self.draw_history(top, bottom, W, today)
         elif self.tab == 0 and self.view == "upcoming":
@@ -600,6 +602,20 @@ class App:
             self.day = date.today()
             self.history.clear()
 
+    def new_day(self, ch) -> bool:
+        """Midnight passed while the board waited for this key, so the list on screen has changed (yesterday's
+        finished tasks are gone, carried ones moved). Move to the new day first, and let the key act on the task
+        that was selected. True to go ahead; False if it's gone, or on History and Upcoming, whose lines all move."""
+        self.check_day()
+        if ch in ("q", "Q"):
+            return True
+        ids = [it.id for it in self.items()]
+        if not (self.tab == 0 and self.view != "today") and self.shown in ids:
+            self.sel[self.tab] = ids.index(self.shown)
+            return True
+        self.msg = "It's a new day, so the board has changed: press that key again"
+        return False
+
     def do(self, label: str, action) -> None:
         self.check_day()  # a form or prompt may have been open past midnight
         self.history.do(label, action)
@@ -632,6 +648,7 @@ class App:
 
     def handle(self, ch) -> bool:
         items = self.items()
+        self.sel[self.tab] = max(0, min(self.sel[self.tab], len(items) - 1))  # (in case the list got shorter)
         cur = items[self.sel[self.tab]] if items else None
         if self.confirm:
             action, self.confirm = self.confirm[1], None
@@ -761,6 +778,8 @@ class App:
             if ch == curses.KEY_RESIZE:
                 continue
             try:
+                if date.today() != self.day and not self.new_day(ch):
+                    continue
                 if not self.handle(ch):
                     break
             except StorageError as e:
