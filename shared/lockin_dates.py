@@ -155,6 +155,8 @@ def _parse_date(text: str, base: date, order: str) -> str:
             ahead = (i - base.weekday()) % 7 or 7
             return (base + timedelta(days=ahead)).isoformat()
     try:
+        if len(t) == 8 and t.isdigit():  # 20261202 (Python 3.10's fromisoformat doesn't read this)
+            return date(int(t[:4]), int(t[4:6]), int(t[6:])).isoformat()
         return date.fromisoformat(t).isoformat()
     except ValueError:
         pass

@@ -224,6 +224,16 @@ class DayRecord:
     today: bool = False       # still going: total is "so far"
 
 
+def moment(wall: datetime) -> datetime:
+    """A local clock time as a real moment. In the hour skipped when clocks go forward, 02:30 is taken as the moment
+    it would have been (03:30), not an hour early: Python 3.10 picks the earlier one, newer versions the later. In
+    the hour that repeats when clocks go back, it's the first time round, in every version."""
+    first = wall.astimezone()
+    if first.astimezone().replace(tzinfo=None) == wall:
+        return first
+    return max(first, wall.replace(fold=1).astimezone())
+
+
 def sort_tasks(tasks: list[Task], mode: str = "priority") -> list[Task]:
     """Unfinished first. 'priority': High->Low, then time, then created.
     'time': timed tasks earliest first, untimed after, then priority."""
@@ -769,7 +779,7 @@ class Store:
             if not (t.remind and t.time) or t.done or t.reminded:
                 continue
             try:
-                at = datetime.strptime(f"{t.date} {t.time}", "%Y-%m-%d %H:%M").astimezone()
+                at = moment(datetime.strptime(f"{t.date} {t.time}", "%Y-%m-%d %H:%M"))
             except (ValueError, OverflowError, OSError):
                 continue
             if now - self.REMIND_WINDOW <= at <= now:
