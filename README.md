@@ -244,3 +244,19 @@ and several processes at once. `test_lockin_core` covers parsing, every repeat r
 sorting, reminders and undo. `test_lockin_history` covers the record: events for every kind of change,
 closing a day (done, missed, carried, paused), estimated days, the yearly backup and export.
 `test_lockin_done_on` covers finishing a task on an earlier day, and undoing it. `test_lockin_terminal` covers the `lockin` commands: reminders, Waybar and what they refuse.
+
+### End-to-end tests (terminal app)
+
+These open the real board and type into it, as you would. They need tmux, take about four minutes, and use a
+throwaway home folder, so your own tasks are never touched:
+
+```bash
+python3 -m unittest discover -s tests -t . -p "e2e_*.py"     # all of them
+python3 -m unittest tests.e2e_days                           # one file
+```
+
+`e2e_board` covers adding, ticking, undo, "Done back then" and History. `e2e_forms` covers selecting text, long
+titles, Chinese and Japanese text and tiny windows. `e2e_days` covers midnight and days going by with the board open
+(LockIN is told a different date; see `tests/run_lockin.py`). `e2e_terminals` covers odd terminal types,
+`e2e_scrolling` scrolling against key presses, `e2e_install` the installer and `e2e_random` random keys
+(`LOCKIN_E2E_SEED` replays a run).
