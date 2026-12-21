@@ -164,6 +164,7 @@ class Form:
 
     def __init__(self, title: str, fields: list[Field], info: list[tuple[str, str]] | None = None):
         self.title, self.fields = title, fields
+        self.too_small = False
         self.info = [(k, v) for k, v in (info or []) if v]  # read-only lines under the fields
         self.idx = 0
         self.error = ""
@@ -219,11 +220,21 @@ class Form:
                 put(win, y, vx + d * 6, f"{'●' if on else '○'}{DAY_NAMES[d]}", attr)
         return None
 
+    MIN_W = 16  # narrower than this, a form can't be drawn: it waits for the window to grow
+
     def draw(self, scr) -> None:
         H, W = scr.getmaxyx()
         fields = self.shown()
         self.idx = min(self.idx, len(fields) - 1)
         w = min(64, W - 4)
+        self.too_small = w < self.MIN_W
+        if self.too_small:
+            scr.erase()
+            for i, line in enumerate(["Make the window", "bigger", "(Esc cancels)"][:H]):
+                put(scr, i + max(0, (H - 3) // 2), max(0, (W - len(line)) // 2), line[:W], curses.A_BOLD)
+            show_cursor(0)
+            scr.refresh()
+            return
         rows = self.rows(fields, w)
         n = len(rows) + len(self.info)
         gap = 2 if n * 2 + 4 <= H else 1          # squeeze the blank lines out on short terminals
@@ -297,8 +308,8 @@ class Form:
                 # The board sets a 30 s input timeout (to notice midnight); in a form that just
                 # means "no key yet", so keep waiting instead of crashing.
                 continue
-            if ch == curses.KEY_RESIZE:
-                continue
+            if ch == curses.KEY_RESIZE or self.too_small and ch != "\x1b":
+                continue  # (while it's too small to see, keys aren't typed blind)
             fields = self.shown()
             f = fields[self.idx]
             if ch == "\x1b":
