@@ -13,7 +13,7 @@ from unittest import mock
 
 from lockin_core import History, Store, Task
 from lockin_db import Damaged, NewerVersion, StorageError
-from tests import SHARED
+from tests import SHARED, close_databases
 
 TODAY = date.today()
 TS = TODAY.isoformat()
@@ -27,8 +27,7 @@ class Base(unittest.TestCase):
         self.stores = []
 
     def tearDown(self):
-        for s in self.stores:
-            s.log.close()
+        close_databases()
         self.tmp.cleanup()
 
     def open(self, **kw) -> Store:
@@ -101,7 +100,7 @@ class Trouble(Base):
             s.refresh_day(tomorrow)
         self.assertEqual([t.date for t in s.tasks], [tomorrow.isoformat()])
         self.assertEqual(self.sql("SELECT count(*) FROM task_days"), [(0,)])
-        self.assertIn("UNIQUE", (self.dir / "lockin_errors.log").read_text())
+        self.assertIn("UNIQUE", (self.dir / "lockin_errors.log").read_text(encoding="utf-8"))
 
     def test_leftovers_of_a_cut_short_copy_are_cleared(self):
         s = self.open()
@@ -161,7 +160,7 @@ class Trouble(Base):
         self.sql("UPDATE meta SET value = ? WHERE key = 'backup_day'", AGO(1))
         s.add_task("B")
         for breakit, word in ((self.path.unlink, "missing"), (lambda: self.path.write_bytes(b""), "empty")):
-            s.log.close()
+            close_databases()  # every store this test opened, or Windows won't let the file be replaced
             breakit()
             with self.assertRaisesRegex(Damaged, word) as e:
                 self.open()

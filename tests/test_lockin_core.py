@@ -3,6 +3,7 @@ import os
 import sqlite3
 import sys
 import tempfile
+import time
 import unittest
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -11,7 +12,7 @@ import lockin_core
 import lockin_dates
 from lockin_core import History, Routine, Store, Task, reminder_text, sort_routines, sort_tasks
 from lockin_dates import fmt_stamp, ordinal, parse_date, parse_time, plan_date, upcoming_heading
-from tests import SHARED
+from tests import SHARED, close_databases
 
 THU = date(2026, 12, 3)   # Thursday
 SAT = date(2026, 12, 5)   # Saturday
@@ -23,6 +24,7 @@ class Base(unittest.TestCase):
         self.store = Store(Path(self.dir.name) / "lockin.db")
 
     def tearDown(self):
+        close_databases()
         self.dir.cleanup()
 
 
@@ -370,6 +372,7 @@ class BoardTests(Base):
         self.assertIn("Added from the CLI", [x.title for x in final.tasks])
 
 
+@unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset to switch time zones (not on Windows)")
 class DaylightSaving(Base):
     def setUp(self):
         super().setUp()

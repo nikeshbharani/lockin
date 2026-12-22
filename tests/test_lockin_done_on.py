@@ -9,6 +9,7 @@ from pathlib import Path
 
 from lockin_core import History, Routine, Store, Task, snap
 from lockin_dates import effect_text, parse_past_date
+from tests import close_databases
 
 TODAY = date.today()
 D = lambda n: TODAY - timedelta(days=n)  # noqa: E731  (D(1) is yesterday)
@@ -36,7 +37,7 @@ class Base(unittest.TestCase):
         self.h = History(self.store)
 
     def tearDown(self):
-        self.store.log.close()
+        close_databases()
         self.tmp.cleanup()
 
     def live(self, days_ago, *tasks, routines=()):

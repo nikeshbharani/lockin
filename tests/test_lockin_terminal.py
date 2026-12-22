@@ -15,6 +15,7 @@ from unittest import mock
 import lockin
 import lockin_timer
 from lockin_core import Store
+from tests import close_databases
 
 
 class Base(unittest.TestCase):
@@ -23,6 +24,7 @@ class Base(unittest.TestCase):
         env = mock.patch.dict(os.environ, {"LOCKIN_HOME": self.tmp.name})
         env.start()
         self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(close_databases)  # (cleanups run last first: this one before the folder goes)
         self.addCleanup(env.stop)
 
     def run_cmd(self, *args) -> str:
@@ -66,7 +68,7 @@ class Reminders(Base):
             self.run_cmd("add", title, "-t", now, "-r")
         self.notify(failing=("A",))
         self.assertEqual({t.title: t.reminded for t in Store().tasks}, {"A": False, "B": True})
-        self.assertIn("“A” couldn't be shown: no notification service", (Path(self.tmp.name) / "lockin_errors.log").read_text())
+        self.assertIn("“A” couldn't be shown: no notification service", (Path(self.tmp.name) / "lockin_errors.log").read_text(encoding="utf-8"))
         self.assertEqual([c[-2] for c in self.notify()], ["A"])  # tried again
         self.assertTrue(all(t.reminded for t in Store().tasks))
 

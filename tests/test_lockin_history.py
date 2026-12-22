@@ -9,6 +9,7 @@ from pathlib import Path
 
 from lockin_core import History, Routine, Store, Task
 from lockin_db import DB_NAME
+from tests import close_databases
 
 THU = date(2026, 12, 3)
 WED = THU - timedelta(days=1)
@@ -25,6 +26,7 @@ class Base(unittest.TestCase):
         self.store.log.close()
         if getattr(self, "_db", None):
             self._db.close()
+        close_databases()
         self.dir.cleanup()
 
     def db(self):
