@@ -6,9 +6,6 @@ on each board day. A change and its event are saved together or not at all.
 
 lockin.backup.db beside it is a copy made before each day's first change, to go back to if lockin.db is damaged.
 
-Until December 2026 the board was in data.json, and lockin_history.db only logged it. Both are taken into
-lockin.db the first time it's opened, then kept under other names (see HistoryLog._create).
-
 The schema, and what every table and column is for, is documented in docs/history-db.md.
 Pure standard library (sqlite3).
 """
@@ -26,8 +23,7 @@ from pathlib import Path
 
 DB_NAME = "lockin.db"
 BACKUP_NAME = "lockin.backup.db"
-OLD_JSON, OLD_DB = "data.json", "lockin_history.db"  # where everything was before lockin.db
-SCHEMA_VERSION = 2  # 1 was lockin_history.db
+SCHEMA_VERSION = 2
 BUSY_SECONDS = 5  # how long to wait for another LockIN process that's saving
 KEEP_DONE_DAYS = 30  # finished tasks leave the board after this long
 # Days LockIN didn't run are estimated, but only this many back from today: a longer gap is more likely a
@@ -219,16 +215,13 @@ def plural(n: int, what: str) -> str:
 
 
 class HistoryLog:
-    def __init__(self, path: Path, read_json=None):
-        """`read_json(path)`: data.json's state, for the move into the database. ValueError if it's damaged."""
+    def __init__(self, path: Path):
         self.path = Path(path)
         self.backup = self.path.with_name(BACKUP_NAME)
         self.errors = self.path.with_name("lockin_errors.log")
-        self.read_json = read_json
         self.notice = ""         # something the user should be told, once
         self._db: sqlite3.Connection | None = None
         self._opened = 0         # times the file was opened: with data_version, says if anything changed
-        self._first_run = "ask"  # what to do when the old data.json can't be read: ask, rebuild or empty
 
     # ---------- connection ----------
     def connect(self) -> sqlite3.Connection:
@@ -256,8 +249,6 @@ class HistoryLog:
             if self._version(db) is None:
                 self._create(db)
             self._check_version(db)
-            if self.path.with_name(OLD_JSON).exists() and self.read_json:
-                self._take_in_stray_json(db)
             return db
         except BaseException as e:
             if db is not None:
@@ -389,37 +380,20 @@ class HistoryLog:
         except OSError as e:
             raise StorageError(f"Couldn't start again: {e.strerror}. Close any other LockIN and try again") from e
         self._opened = 0
-        self._first_run = "empty"
         self.connect()
 
-    # ---------- moving in from data.json and lockin_history.db ----------
+    # ---------- a new database ----------
     def _create(self, db) -> None:
-        """A new database. If this LockIN used data.json and lockin_history.db until now, it starts with what
-        they hold, all in one transaction: stopped halfway, nothing has changed and the next start does it."""
-        old_json, old_db = self.path.with_name(OLD_JSON), self.path.with_name(OLD_DB)
-        log = False
-        if old_db.exists() and old_db.stat().st_size:
-            try:
-                db.execute("ATTACH ? AS old", (str(old_db),))
-                log = bool(db.execute("SELECT count(*) FROM old.meta").fetchone()[0])
-            except sqlite3.DatabaseError as e:
-                if "locked" in str(e):
-                    raise
-                self.report(RuntimeError(f"{old_db.name} couldn't be read ({e}): its history wasn't taken in"))
+        """The tables of a new, empty database. (Another LockIN process starting at the same moment may get there
+        first: then it's left as that one made it.)"""
         db.execute("BEGIN IMMEDIATE")
         try:
-            if self._version(db) is not None:  # another LockIN process got here first
+            if self._version(db) is not None:
                 db.execute("ROLLBACK")
                 return
             sql = "\n".join(ln for ln in SCHEMA.splitlines() if not ln.startswith("--"))
             for statement in filter(str.strip, sql.split(";")):
                 db.execute(statement)
-            if log:
-                for table in TABLES:
-                    cols = ", ".join(c[1] for c in db.execute(f"PRAGMA old.table_info({table})"))
-                    if cols:
-                        db.execute(f"INSERT INTO main.{table}({cols}) SELECT {cols} FROM old.{table} ORDER BY rowid")
-            self._fill_board(db, old_json, log)
             for key, value in (("schema_version", str(SCHEMA_VERSION)), ("created_at", now_iso()),
                                ("backup_day", date.today().isoformat())):  # (nothing worth a backup before today)
                 self.set_meta(db, key, value)
@@ -428,116 +402,6 @@ class HistoryLog:
             if db.in_transaction:
                 db.execute("ROLLBACK")
             raise
-        finally:
-            if old_db.exists() and not db.in_transaction:
-                try:
-                    db.execute("DETACH old")
-                except sqlite3.Error:
-                    pass  # it was never attached
-        for p in (old_json, old_db):
-            try:
-                self._set_aside(p, "before-lockin-db")
-            except OSError as e:  # Windows: an older LockIN still has it open
-                self.report(e)
-
-    def _fill_board(self, db, old_json: Path, log: bool) -> None:
-        """Set the new database's board from data.json, or from the history log if that's what the user chose."""
-        today = date.today()
-        vals = {"today": today.isoformat(), "cutoff": (today - timedelta(days=KEEP_DONE_DAYS)).isoformat()}
-        left = ("CASE WHEN done_at IS NOT NULL AND substr(done_at, 1, 10) < :cutoff THEN 'cleanup'"
-                " WHEN done_at IS NULL AND routine_id IS NOT NULL AND date < :today THEN 'missed' END")
-        if self._first_run == "ask":
-            why = None
-            try:
-                state = self.read_json(old_json) if self.read_json else None
-            except OSError as e:
-                raise StorageError(f"Couldn't read {old_json}: {e.strerror}") from e
-            except ValueError:
-                state, why = None, f"{old_json.name} is damaged"
-            n = [db.execute(f"SELECT count(*) FROM main.tasks WHERE deleted_at IS NULL AND {left} IS NULL", vals).fetchone()[0],
-                 db.execute("SELECT count(*) FROM main.routines WHERE deleted_at IS NULL").fetchone()[0]]
-            if state is None and (why or any(n)):
-                def rebuild():
-                    self._first_run = "rebuild"
-                    self.connect()
-                offer = f"your history: {plural(n[0], 'task')}, {plural(n[1], 'routine')}" if any(n) else None
-                raise Damaged(why or f"{old_json.name} is missing", offer, rebuild, self._start_empty)
-            if state:
-                self._import(db, state)
-        elif self._first_run == "rebuild":
-            db.execute(f"UPDATE main.tasks SET off_board = {left} WHERE deleted_at IS NULL", vals)
-            for r in db.execute("SELECT changes FROM main.events WHERE entity = 'settings' AND action = 'edited'"
-                                " ORDER BY id").fetchall():
-                for key, (_, new) in json.loads(r[0] or "{}").items():
-                    self.put_setting(db, key, new)
-        else:
-            db.execute("UPDATE main.tasks SET off_board = 'cleanup' WHERE deleted_at IS NULL")
-            db.execute("UPDATE main.routines SET deleted_at = ? WHERE deleted_at IS NULL", (now_iso(),))
-
-    def _import(self, db, state: dict) -> None:
-        """Put data.json's state on the board. Where it and the history log disagree, data.json is right: it
-        was saved first, and the log could miss a change."""
-        known = {r["id"]: r for r in db.execute("SELECT * FROM main.tasks").fetchall()}
-        routines = {r[0] for r in db.execute("SELECT id FROM main.routines").fetchall()}
-        for r in state["routines"].values():
-            if r["id"] not in routines:
-                created = local_iso(r.get("created")) or now_iso()
-                self.event(db, "routine", r["id"], "created", "import", changes=r, at=created, day=created[:10])
-            self.put_routine(db, r)
-            db.execute("UPDATE routines SET deleted_at = NULL WHERE id = ?", (r["id"],))
-        for t in state["tasks"].values():
-            old = known.get(t["id"])
-            self.put_task(db, t, created_via="import")
-            day = (t.get("done_on") or t.get("date")) if t.get("done") else None
-            done_at = old["done_at"] if day and old and (old["done_at"] or "")[:10] == day else day
-            db.execute("UPDATE tasks SET deleted_at = NULL, off_board = NULL, done_at = ? WHERE id = ?", (done_at, t["id"]))
-            if not old:
-                created = local_iso(t.get("created")) or now_iso()
-                self.event(db, "task", t["id"], "created", "import", changes=t, at=created, day=created[:10])
-            if day and not (old and old["done_at"]):
-                self.event(db, "task", t["id"], "done", "import", at=day, day=day)
-                if day < date.today().isoformat():  # (today's are recorded when today closes)
-                    db.execute("INSERT OR IGNORE INTO task_days(day, task_id, routine_id, outcome) VALUES(?,?,?,?)",
-                               (day, t["id"], t.get("routine_id"), "done"))
-        for tid in known.keys() - state["tasks"].keys():  # in the record, but no longer on the board
-            db.execute("UPDATE tasks SET off_board = CASE WHEN done_at IS NOT NULL THEN 'cleanup' WHEN routine_id"
-                       " IS NOT NULL THEN 'missed' ELSE 'replaced' END WHERE id = ? AND deleted_at IS NULL", (tid,))
-        for rid in routines - state["routines"].keys():
-            db.execute("UPDATE routines SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL", (now_iso(), rid))
-        for key, value in state["settings"].items():
-            self.put_setting(db, key, value)
-        self.set_meta(db, "imported_from", f"data.json: {len(state['tasks'])} tasks, {len(state['routines'])} routines")
-
-    def _take_in_stray_json(self, db) -> None:
-        """data.json is back: an older LockIN left open during the update is still saving to it (or someone
-        copied one here). Tasks and routines that are new are added, then the file is set aside."""
-        p = self.path.with_name(OLD_JSON)
-        try:
-            state = self.read_json(p)
-            n = 0
-            if state:
-                db.execute("BEGIN IMMEDIATE")
-                known = {r[0] for t in ("tasks", "routines") for r in db.execute(f"SELECT id FROM {t}")}
-                spawned = {tuple(r) for r in db.execute("SELECT routine_id, date FROM tasks WHERE routine_id IS NOT NULL")}
-                for r in state["routines"].values():
-                    if r["id"] not in known:
-                        self.put_routine(db, r)
-                        self.event(db, "routine", r["id"], "created", "import", changes=r)
-                        n += 1
-                for t in state["tasks"].values():
-                    if t["id"] not in known and (t.get("routine_id"), t.get("date")) not in spawned:
-                        self.put_task(db, t, created_via="import")
-                        self.event(db, "task", t["id"], "created", "import", changes=t)
-                        if t.get("done"):
-                            db.execute("UPDATE tasks SET done_at = ? WHERE id = ?", (done_stamp(t), t["id"]))
-                        n += 1
-                db.execute("COMMIT")
-            self._set_aside(p, "from-older-lockin")
-            self.notice = f"An older LockIN is still open: close it. {plural(n, 'new item')} taken in from it"
-        except (OSError, ValueError, sqlite3.Error) as e:  # it isn't the board any more: never a reason not to open
-            if db.in_transaction:
-                db.execute("ROLLBACK")
-            self.report(e)
 
     def report(self, err: BaseException) -> None:
         """Something went wrong that the app can carry on without (a backup, an app-opened event): note it."""

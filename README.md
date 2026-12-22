@@ -223,10 +223,6 @@ Everything is in `lockin.db`. Beside it:
   damaged or missing, LockIN says so and asks before restoring it. The damaged file is kept.
 - `lockin-2026.db`: a copy of the record as that year ended.
 
-**Updating from a version that used `data.json`:** quit LockIN first, then update. The first start moves `data.json`
-and `lockin_history.db` into `lockin.db` and keeps both under new names (`...before-lockin-db-...`). You can delete
-those once you're happy. If `data.json` is damaged, LockIN offers to rebuild the board from the history instead.
-
 **Another computer:** quit LockIN on both (on Linux also `lockin remove-timer`, then `lockin install-timer` after), then
 copy `lockin.db`. It replaces what's there; it doesn't merge. Don't keep it in a synced folder that two computers
 use at once. A database from a newer LockIN is refused, not changed: update LockIN there too.
@@ -239,7 +235,7 @@ use at once. A database from a newer LockIN is refused, not changed: update Lock
 python3 -m unittest      # from the repo's folder; add -v to list them
 ```
 
-`test_lockin_storage` covers `lockin.db` itself: the move from `data.json`, damage and restoring, backups, failed saves
+`test_lockin_storage` covers `lockin.db` itself: damage and restoring, backups, failed saves
 and several processes at once. `test_lockin_core` covers parsing, every repeat rule, once-per-day spawning, delete-stays-deleted, carry-over,
 sorting, reminders and undo. `test_lockin_history` covers the record: events for every kind of change,
 closing a day (done, missed, carried, paused), estimated days, the yearly backup and export.

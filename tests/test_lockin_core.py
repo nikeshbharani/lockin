@@ -1,6 +1,6 @@
 """Run from the repo's folder: python3 -m unittest tests.test_lockin_core"""
-import json
 import os
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -402,23 +402,29 @@ class DaylightSaving(Base):
 
 class HandEditedData(Base):
     def test_nonsense_values_load_as_defaults(self):
+        for title in ("Bad date", "Null date", "Done"):
+            self.store.add_task(title, date="2026-12-03")
+        self.store.add_routine("R")
+        self.store.add_routine("Once without a date")
         self.store.log.close()
-        self.store.path.unlink()  # not moved in yet: data.json is read once, when lockin.db is made
-        self.store.path.with_name("data.json").write_text(json.dumps({"tasks": [
-            {"title": "Bad date", "date": "someday", "id": "a"},
-            {"title": "Null date", "date": None, "id": "b", "priority": "high", "time": "99:99", "remind": True},
-            {"title": "Done", "date": "2026-12-03", "done": True, "done_on": "yesterday-ish", "id": "c",
-             "created": "????"}],
-            "routines": [{"title": "R", "repeat": "fortnightly", "days": [9, -1, 2], "id": "r", "created": "x"},
-                         {"title": "Once without a date", "repeat": "once", "id": "o"}]}))
+        db = sqlite3.connect(self.store.path)  # lockin.db, edited by hand
+        with db:
+            db.execute("UPDATE tasks SET date = 'someday' WHERE title = 'Bad date'")
+            db.execute("UPDATE tasks SET date = NULL, priority = 'high', time = '99:99', remind = 1"
+                       " WHERE title = 'Null date'")
+            db.execute("UPDATE tasks SET done_at = 'yesterday-ish', created_at = '????' WHERE title = 'Done'")
+            db.execute("""UPDATE routines SET repeat = '{"repeat": "fortnightly", "days": [9, -1, 2]}',"""
+                       " created_at = 'x' WHERE title = 'R'")
+            db.execute("""UPDATE routines SET repeat = '{"repeat": "once"}' WHERE title = 'Once without a date'""")
+        db.close()
         s = Store(self.store.path)
-        a, b, c = s.tasks
+        a, b, c = [t for t in s.tasks if not t.routine_id]  # (the routines' own tasks left out)
         self.assertEqual((a.date, b.date), (date.today().isoformat(),) * 2)
         self.assertEqual((b.priority, b.time, b.remind), (1, None, False))
-        self.assertEqual((c.done, c.done_on), (True, "2026-12-03"))  # no day for the tick: its own
+        self.assertEqual((c.done, c.done_on or c.date), (True, "2026-12-03"))  # no day for the tick: its own
         datetime.fromisoformat(c.created)
         r, o = s.routines
-        self.assertEqual((r.repeat, r.days, r.created, o.repeat), ("daily", [], None, "daily"))
+        self.assertEqual((r.repeat, r.days, r.created, o.repeat), ("daily", [2], None, "daily"))  # (days 9, -1 dropped)
         s.refresh_day(THU)          # and nothing downstream falls over
         s.today_tasks(THU)
         s.due_reminders()

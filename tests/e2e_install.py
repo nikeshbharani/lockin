@@ -41,13 +41,11 @@ class Install(unittest.TestCase):
         self.assertEqual((r.returncode, r.stderr), (0, ""))
         self.assertIn("enable --now lockin-notify.timer", (self.home.dir / "systemctl.log").read_text())
 
-    def test_updating_removes_the_old_file_and_keeps_the_tasks(self):
+    def test_updating_keeps_the_tasks(self):
         self.run_(str(INSTALL))
         self.run_(str(self.command), "add", "Kept")
-        (self.app / "lockin_history.py").write_text("# the name lockin_db.py had before\n")
         r = self.run_(str(INSTALL))
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertFalse((self.app / "lockin_history.py").exists())
         self.assertIn("Kept", self.run_(str(self.command), "ls").stdout)
 
     def test_without_reminders(self):

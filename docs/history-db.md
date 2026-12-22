@@ -41,12 +41,7 @@ the Windows app) writes to it through the shared core.
    new date. Guesses about days that are now in the future are dropped, and a day that happens twice gets one
    record: a seen outcome replaces a guess, and "done" replaces "carried" or "missed". Both cases leave an
    `app`/`clock` event saying what happened.
-3. **Moving in.** Before `lockin.db`, the board was in `data.json` and `lockin_history.db` logged its changes. The
-   first start copies both in, in one transaction, then renames them. Where they disagree, `data.json` is right. If
-   it's damaged or missing, the user is asked first, and the board can be rebuilt from the log. Tasks the log didn't
-   have get `source = import`. If `data.json` turns up again later (an older LockIN left open still saves to it),
-   its new tasks and routines are added and the file is set aside.
-4. **New year.** On the first run of a new year, the file is copied to `lockin-<last year>.db`.
+3. **New year.** On the first run of a new year, the file is copied to `lockin-<last year>.db`.
    See [backups](#size-backups-and-export).
 
 If a change can't be saved (disk full, folder read-only), the app says so and the board goes back to what is saved.
@@ -112,7 +107,7 @@ Rows are only ever added.
 | `timer` | The reminder timer (`lockin notify`, every minute) |
 | `system` | LockIN itself: a routine adding its task, closing a day, retiring a one-date routine |
 | `undo` | Undo or redo |
-| `import` | Taken in from `data.json` when moving to `lockin.db` |
+| `import` | Only in databases made before 22 December 2026: taken in from `data.json`, where LockIN kept the board before `lockin.db` |
 
 ### `tasks`
 
@@ -134,7 +129,7 @@ whenever it changes. It is never removed.
 | `routine_id` | `r7c2...` | The routine it came from, if any. Every daily copy of a routine has the same `routine_id`, which is what makes "LeetCode: 24 of 30 days" possible. |
 | `goal_id` | `g3a1...` | The goal step it belongs to, if any. Follow `goals.parent_id` up for its major task and goal. Empty until goals exist. |
 | `created_at` | `2026-12-12T08:30:00+05:30` | When it was added. Routine tasks: midnight of their day, or the moment the routine was made on its first day. |
-| `created_via` | `tui` | Where it came from: `tui`, `cli`, `desktop`, `routine`, `goal`, or `import` (it existed before the log). |
+| `created_via` | `tui` | Where it came from: `tui`, `cli`, `desktop`, `routine`, `goal`, or `import` (it existed before the log; only in databases made before 22 December 2026). |
 | `done_at` | `2026-12-12T19:05:41+05:30` | When it was ticked. Cleared if unticked. For tasks ticked before the log began, only the day is known, so it holds just the date (`2026-11-21`). |
 | `deleted_at` | `2026-12-13T09:00:12+05:30` | When you deleted it. Cleared if it was restored. Empty for tasks that only left the board (missed, or tidied after 30 days), since those weren't deleted. |
 | `reminded` | `1` | Whether its reminder has been sent, so it's sent once. Reset when its date or time changes. |
@@ -220,11 +215,11 @@ every day it sat there unfinished, which makes "waited 3 days" visible.
 
 | Key | Example | What it's for |
 |---|---|---|
-| `schema_version` | `2` | Which layout this file has. A LockIN older than the file refuses to open it. (1 was `lockin_history.db`.) |
+| `schema_version` | `2` | Which layout this file has. A LockIN older than the file refuses to open it. |
 | `backup_day` | `2026-12-12` | The day of the last daily backup. |
 | `created_at` | `2026-12-12T19:29:20+05:30` | When this file was made. |
-| `recording_since` | `2026-12-12` | The first day recorded in full. Before it, only finished tasks from `data.json` are known (no misses), so per-day "x of y" starts here. |
-| `imported_from` | `data.json: 18 tasks, 5 routines` | What was on the board when it moved to `lockin.db`. |
+| `recording_since` | `2026-12-12` | The first day recorded in full. Before it, only some finished tasks are known (no misses), so per-day "x of y" starts here. |
+| `imported_from` | `data.json: 18 tasks, 5 routines` | Only in databases made before 22 December 2026: what was on the board when it moved from `data.json` to `lockin.db`. |
 | `board_day` | `2026-12-12` | The last day the board was set up for. When a process sees a later date, it closes the days in between. Closing happens once, even with several LockIN processes running. |
 | `year` | `2026` | The year of the last run. A change of year triggers the yearly backup copy. |
 
@@ -270,7 +265,7 @@ These need new features to collect, not new columns:
 - How long a task took (LockIN has no timer)
 - Why something was missed
 - What you did with a reminder pop-up (it has no buttons yet), beyond whether you then ticked the task
-- Anything before `recording_since`, except the finished tasks `data.json` still held then
+- Anything before `recording_since`, except some of the tasks finished before it
 
 ## Size, backups and export
 

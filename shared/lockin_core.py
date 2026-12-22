@@ -6,7 +6,6 @@ Pure standard library.
 """
 from __future__ import annotations
 
-import json
 import os
 import re
 import sqlite3
@@ -46,7 +45,7 @@ def reminder_text(task: "Task") -> tuple[str, str]:
     return task.title, " · ".join(parts)
 
 
-# The database (and, before it, data.json) can be edited by hand: values that don't make sense get a default
+# The database can be edited by hand: values that don't make sense get a default
 # when loaded, instead of crashing the board later
 def _iso_date(v, default: str | None) -> str | None:
     try:
@@ -285,35 +284,6 @@ def _storable(text: str) -> str:
     return text if text.isascii() else text.encode("utf-8", "replace").decode("utf-8")
 
 
-def read_json(path: Path) -> dict | None:
-    """The state in data.json, where LockIN kept the board before lockin.db. None if there's no file, ValueError
-    if it's damaged. Hand-edited parts of the wrong shape are skipped, keeping everything else."""
-    if not path.exists():
-        return None
-    try:  # utf-8-sig: Notepad may have put a BOM at the start. (Bytes that aren't UTF-8 are a ValueError too)
-        raw = json.loads(path.read_text(encoding="utf-8-sig"))
-    except RecursionError:
-        raise ValueError("not LockIN's data") from None
-    if not isinstance(raw, dict):
-        raise ValueError("not LockIN's data")
-
-    def items(key, cls):
-        xs = raw.get(key)
-        made = [cls.from_dict(x) for x in (xs if isinstance(xs, list) else []) if isinstance(x, dict)]
-        out = {}
-        for x in made:
-            x.title, x.notes = _storable(x.title), _storable(x.notes)
-            if not isinstance(x.id, str) or not x.id or x.id in out:  # two with one ID (a copied entry): keep both
-                x.id = _new_id()
-            if isinstance(x, Task) and not isinstance(x.routine_id, str):
-                x.routine_id = None
-            out[x.id] = snap(x)
-        return out
-    settings = raw.get("settings")
-    return {"tasks": items("tasks", Task), "routines": items("routines", Routine),
-            "settings": settings if isinstance(settings, dict) else {}}
-
-
 def default_data_dir() -> Path:
     env = os.environ.get("LOCKIN_HOME")
     if env:
@@ -337,7 +307,7 @@ class Store:
         self.settings: dict = {"sort": "priority"}
         # what made the changes (tui, cli, desktop, timer; "system" for LockIN's own, "undo" for undo/redo), the
         # state as last read or saved, and tasks leaving the board for a reason other than being deleted
-        self.log = HistoryLog(self.path, read_json)
+        self.log = HistoryLog(self.path)
         self.source = source
         self._stamp = None
         self._baseline = self._state()

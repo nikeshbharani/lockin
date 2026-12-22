@@ -1,7 +1,6 @@
 """Run from the repo's folder: python3 -m unittest tests.test_lockin_storage
 
-lockin.db itself: the move from data.json, damage and restoring, several processes, saves that fail."""
-import json
+lockin.db itself: damage and restoring, backups, several processes, saves that fail."""
 import os
 import sqlite3
 import subprocess
@@ -12,31 +11,13 @@ from datetime import date, timedelta
 from pathlib import Path
 from unittest import mock
 
-import lockin_db
-from lockin_core import History, Routine, Store, Task, snap
+from lockin_core import History, Store, Task
 from lockin_db import Damaged, NewerVersion, StorageError
 from tests import SHARED
 
 TODAY = date.today()
 TS = TODAY.isoformat()
 AGO = lambda n: (TODAY - timedelta(days=n)).isoformat()  # noqa: E731
-
-# lockin_history.db as it was before lockin.db (schema 1)
-OLD_SCHEMA = """
-CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
-CREATE TABLE events (id INTEGER PRIMARY KEY, at TEXT NOT NULL, day TEXT NOT NULL, entity TEXT NOT NULL,
-    entity_id TEXT NOT NULL, action TEXT NOT NULL, changes TEXT, source TEXT NOT NULL);
-CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL, notes TEXT, priority INTEGER, date TEXT, time TEXT,
-    remind INTEGER, kind TEXT NOT NULL, routine_id TEXT, goal_id TEXT, created_at TEXT, created_via TEXT,
-    done_at TEXT, deleted_at TEXT);
-CREATE TABLE routines (id TEXT PRIMARY KEY, title TEXT NOT NULL, notes TEXT, repeat TEXT NOT NULL, time TEXT,
-    priority INTEGER, remind INTEGER, goal_id TEXT, active INTEGER, created_at TEXT, deleted_at TEXT);
-CREATE TABLE goals (id TEXT PRIMARY KEY, title TEXT NOT NULL, notes TEXT, parent_id TEXT, position INTEGER,
-    deadline TEXT, created_at TEXT, completed_at TEXT, deleted_at TEXT);
-CREATE TABLE task_days (id INTEGER PRIMARY KEY, day TEXT NOT NULL, task_id TEXT, routine_id TEXT,
-    outcome TEXT NOT NULL, overdue_days INTEGER NOT NULL DEFAULT 0, estimated INTEGER NOT NULL DEFAULT 0);
-"""
-
 
 class Base(unittest.TestCase):
     def setUp(self):
@@ -72,153 +53,6 @@ class Base(unittest.TestCase):
         for s in self.stores:
             s.log.close()
         self.path.write_bytes(b"this is not a database" * 500)
-
-
-class MovingIn(Base):
-    """The first start with lockin.db, on a computer that used data.json and lockin_history.db."""
-
-    def old_files(self, tasks, routines=(), settings=None, log=True):
-        (self.dir / "data.json").write_text(json.dumps({"version": 1, "settings": settings or {},
-                                                        "tasks": [snap(t) for t in tasks],
-                                                        "routines": [snap(r) for r in routines]}))
-        if not log:
-            return
-        db = sqlite3.connect(self.dir / "lockin_history.db")
-        db.executescript(OLD_SCHEMA)
-        for t in tasks:
-            db.execute("INSERT INTO tasks(id, title, notes, priority, date, time, remind, kind, routine_id, created_at,"
-                       " created_via, done_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                       (t.id, t.title, t.notes, t.priority, t.date, t.time, int(t.remind),
-                        "routine" if t.routine_id else "task", t.routine_id, t.created + "+05:30", "tui",
-                        f"{t.done_on}T10:00:00+05:30" if t.done else None))
-            db.execute("INSERT INTO events(at, day, entity, entity_id, action, source) VALUES(?,?,?,?,?,?)",
-                       (t.created + "+05:30", t.created[:10], "task", t.id, "created", "tui"))
-        for r in routines:
-            db.execute("INSERT INTO routines(id, title, notes, repeat, time, priority, remind, active, created_at)"
-                       " VALUES(?,?,?,?,?,?,?,?,?)", (r.id, r.title, "", lockin_db.repeat_rule(snap(r)), r.time,
-                                                      r.priority, int(r.remind), int(r.active), r.created))
-        db.execute("INSERT INTO task_days(day, task_id, outcome) VALUES(?, 'gone', 'done')", (AGO(3),))
-        db.executemany("INSERT INTO meta VALUES(?, ?)", [("schema_version", "1"), ("board_day", TS),
-                                                         ("recording_since", AGO(9)), ("year", str(TODAY.year))])
-        db.commit()
-        db.close()
-
-    def sample(self):
-        r = Routine(title="Gym", repeat="days", days=[0, 3], time="06:30", created=f"{AGO(9)}T08:00:00", last_spawned=AGO(1))
-        once = Routine(title="Dentist", repeat="once", date=(TODAY + timedelta(days=5)).isoformat())
-        tasks = [Task(title="Open", date=AGO(2), notes="n", time="18:00", remind=True, reminded=True, priority=1),
-                 Task(title="Done", date=AGO(4), done=True, done_on=AGO(3)),
-                 Task(title="From Gym", date=AGO(1), routine_id=r.id, done=True, done_on=AGO(1)),
-                 Task(title="Later", date=(TODAY + timedelta(days=3)).isoformat())]
-        return tasks, [r, once], {"sort": "time", "theme": "black", "widget_pos": [5, 6]}
-
-    def test_everything_moves(self):
-        tasks, routines, settings = self.sample()
-        for log in (True, False):
-            with self.subTest(log=log):
-                self.tearDown()
-                self.setUp()
-                self.old_files(tasks, routines, settings, log)
-                s = self.open()
-                self.assertEqual([snap(t) for t in s.tasks], [snap(t) for t in tasks])
-                self.assertEqual([snap(r) for r in s.routines], [snap(r) for r in routines])
-                self.assertEqual(s.settings, settings)
-                self.assertEqual(self.names("data*.json")[0][:22], "data.before-lockin-db-")  # kept, out of the way
-                self.assertEqual(len(self.names("lockin_history.before*")), int(log))
-                days = [d for d, in self.sql("SELECT day FROM task_days")]
-                self.assertIn(AGO(3), days)  # what was done before counts
-                self.assertEqual(self.sql("SELECT count(*) FROM events WHERE action = 'created' AND entity = 'task'"), [(4,)])
-                again = self.open()
-                self.assertEqual([snap(t) for t in again.tasks], [snap(t) for t in tasks])
-
-    def test_data_json_is_right_where_the_log_missed_changes(self):
-        a, b = Task(title="A"), Task(title="B")
-        self.old_files([a, b])
-        a.done, a.done_on, b.title = True, TS, "B renamed"
-        new = Task(title="Never logged")
-        data = json.loads((self.dir / "data.json").read_text())
-        data["tasks"] = [snap(a), snap(b), snap(new)]
-        (self.dir / "data.json").write_text(json.dumps(data))
-        s = self.open()
-        self.assertEqual([(t.title, t.done) for t in s.tasks], [("A", True), ("B renamed", False), ("Never logged", False)])
-
-    def test_tasks_only_in_the_log_stay_off_the_board(self):
-        a, b = Task(title="On it"), Task(title="Long finished", done=True, done_on=AGO(50))
-        self.old_files([a, b])
-        data = json.loads((self.dir / "data.json").read_text())
-        data["tasks"] = [snap(a)]
-        (self.dir / "data.json").write_text(json.dumps(data))
-        self.assertEqual(self.titles(), ["On it"])
-        self.assertEqual(self.sql("SELECT off_board, deleted_at FROM tasks WHERE title = 'Long finished'"), [("cleanup", None)])
-
-    def test_damaged_data_json_can_be_rebuilt_from_the_log(self):
-        tasks, routines, _ = self.sample()
-        for content in (b"{", b"", b"[1, 2]", b"\xff\xfe\x00"):
-            with self.subTest(content=content):
-                self.tearDown()
-                self.setUp()
-                self.old_files(tasks, routines)
-                (self.dir / "data.json").write_bytes(content)
-                with self.assertRaisesRegex(Damaged, "data.json is damaged") as e:
-                    self.open()
-                self.assertIn("4 tasks, 2 routines", e.exception.offer)
-                self.assertEqual((self.dir / "data.json").read_bytes(), content)  # nothing touched until the answer
-                with self.assertRaises(Damaged):
-                    self.open()                                                   # asked again next time
-                e.exception.restore()
-                self.assertEqual(self.titles(), ["Done", "From Gym", "Later", "Open"])
-                self.assertEqual((self.dir / self.names("data.before*")[0]).read_bytes(), content)
-
-    def test_damaged_data_json_with_no_log(self):
-        (self.dir / "data.json").write_text("{")
-        with self.assertRaises(Damaged) as e:
-            self.open()
-        self.assertIsNone(e.exception.restore)
-        e.exception.start_empty()
-        self.assertEqual(self.titles(), [])
-
-    def test_damaged_log_doesnt_stop_the_move(self):
-        self.old_files([Task(title="A")], log=False)
-        (self.dir / "lockin_history.db").write_bytes(b"junk" * 500)
-        self.assertEqual(self.titles(), ["A"])
-        self.assertIn("history wasn't taken in", (self.dir / "lockin_errors.log").read_text())
-
-    def test_interrupted_move_starts_over(self):
-        self.old_files([Task(title="A")])
-        with mock.patch.object(lockin_db.HistoryLog, "_import", side_effect=KeyboardInterrupt):
-            with self.assertRaises(KeyboardInterrupt):
-                self.open()
-        self.assertTrue((self.dir / "data.json").exists() and (self.dir / "lockin_history.db").exists())
-        self.assertEqual(self.titles(), ["A"])
-
-    def test_an_older_lockin_left_open(self):
-        a = Task(title="A")
-        self.old_files([a], log=False)
-        self.open().log.close()
-        self.old_files([a, Task(title="Added in the old one")], log=False)  # it saves data.json again
-        s = self.open()
-        self.assertEqual(self.titles(s), ["A", "Added in the old one"])
-        self.assertIn("close it. 1 new item", s.log.notice)
-        self.assertFalse((self.dir / "data.json").exists())
-
-    def test_broken_characters_from_the_shell(self):
-        self.old_files([], log=False)
-        (self.dir / "data.json").write_text('{"tasks": [{"title": "caf\\udce9", "id": "x"}]}')
-        s = self.open()
-        s.add_task("th\udce9")
-        self.assertEqual(self.titles(), ["caf?", "th?"])
-
-
-    def test_odd_entries_all_survive(self):
-        (self.dir / "data.json").write_bytes(b"\xef\xbb\xbf" + json.dumps({"tasks": [   # saved by Notepad, with a BOM
-            {"title": "A", "id": "x"}, {"title": "B", "id": "x"}, {"title": "C", "id": None}, {"title": "D", "id": [1]},
-            {"title": "E", "id": "e", "priority": float("inf"), "routine_id": 5}]}).encode())
-        self.assertEqual(self.titles(), ["A", "B", "C", "D", "E"])
-
-    def test_json_too_deep_to_read_is_damage(self):
-        (self.dir / "data.json").write_text("[" * 200_000)
-        with self.assertRaises(Damaged):
-            self.open()
 
 
 class Trouble(Base):
@@ -402,12 +236,6 @@ class Together(Base):
         self.assertEqual(len(self.titles()), 36)
         self.assertEqual(self.sql("SELECT count(*) FROM events WHERE action = 'created'"), [(36,)])
         self.assertFalse((self.dir / "lockin_errors.log").exists())
-
-    def test_many_processes_moving_in_at_once(self):
-        (self.dir / "data.json").write_text(json.dumps({"tasks": [snap(Task(title="Old"))]}))
-        self.run_all(8)
-        self.assertEqual(len(self.titles()), 25)
-        self.assertEqual(self.titles().count("Old"), 1)
 
     def test_direct_changes_dont_undo_another_processs(self):
         a = self.open()

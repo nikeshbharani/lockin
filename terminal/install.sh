@@ -18,7 +18,6 @@ done
 mkdir -p "$app" "$bin"
 install -m 644 "$here"/../shared/lockin_*.py "$here"/lockin_*.py "$app/"
 install -m 755 "$here/lockin.py" "$app/lockin.py"
-rm -f "$app/lockin_history.py"  # its name before lockin_db.py
 install -m 644 "$here/../windows/lockin.png" "$app/lockin.png"   # icon for reminder notifications
 ln -sf "$app/lockin.py" "$bin/lockin"
 short_bin="${bin/#$HOME/\~}"
