@@ -222,14 +222,20 @@ class HistoryLog:
         self.notice = ""         # something the user should be told, once
         self._db: sqlite3.Connection | None = None
         self._opened = 0         # times the file was opened: with data_version, says if anything changed
+        self._read_only = False  # the file couldn't be written when it was opened
 
     # ---------- connection ----------
     def connect(self) -> sqlite3.Connection:
         if self._db is not None and self._inode() != self._ino:
             self.close()  # the file was deleted or replaced while open: writing on would go nowhere
+        if self._db is not None and self._read_only and not self._db.in_transaction and os.access(self.path, os.W_OK):
+            # opened while read-only (a sync or backup tool holding it, say): SQLite keeps such a connection
+            # read-only for good, so open it again now that the file can be written
+            self.close()
         if self._db is None:
             self._db = self._open()
             self._ino = self._inode()
+            self._read_only = not os.access(self.path, os.W_OK)
             self._opened += 1
         return self._db
 

@@ -168,6 +168,25 @@ class Trouble(Base):
             e.exception.restore()
             self.assertEqual(self.titles(), ["A"])
 
+    def test_saving_works_again_once_the_file_is_writable(self):
+        """A sync or backup tool can make lockin.db read-only for a moment. The open app must save again
+        afterwards, not keep the read-only connection SQLite gave it."""
+        import stat
+        s = self.open()
+        s.add_task("A")
+        s.log.close()
+        os.chmod(self.path, stat.S_IREAD)
+        try:
+            if os.access(self.path, os.W_OK):
+                self.skipTest("can't make the file read-only here (running as root?)")
+            with self.assertRaisesRegex(StorageError, "read-only"):
+                s.add_task("B")
+            s.history()  # the window redraws meanwhile: reading opens the file again, still read-only
+        finally:
+            os.chmod(self.path, stat.S_IREAD | stat.S_IWRITE)
+        s.add_task("C")
+        self.assertEqual(self.titles(), ["A", "C"])
+
     def test_no_backup_start_empty(self):
         self.open().add_task("A")
         self.damage()
