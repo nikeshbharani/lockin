@@ -22,12 +22,14 @@ class Colors:
     OK_BAR = 10
     HIGH_BAR = 11
     OK_SEL = 12      # green tick on the selected row
+    HEAT = (13, 14, 15, 16, 17, 18)  # Insights' squares: nothing due, none done, then pale to bright green
 
     # A curses colour pair is stored in the attribute bits, so `cp(A) | cp(B)` silently becomes
     # some other (often undefined → black-on-black) pair. Every combination needs its own pair.
 
     # A terminal without colours (vt100) gets these instead: the selected row in reverse, highlights in bold
     mono = False
+    heat_colours = False  # 256 colours: every square is the same ■ and its colour is the shade
     MONO = {SEL: curses.A_REVERSE, OK_SEL: curses.A_REVERSE, HIGH: curses.A_BOLD, HIGH_BAR: curses.A_BOLD,
             ACCENT: curses.A_BOLD, ACCENT_BAR: curses.A_BOLD, DIM: curses.A_DIM}
 
@@ -57,6 +59,12 @@ class Colors:
         curses.init_pair(Colors.OK_BAR, 114 if many else curses.COLOR_GREEN, bar_bg)
         curses.init_pair(Colors.HIGH_BAR, 203 if many else curses.COLOR_RED, bar_bg)
         curses.init_pair(Colors.OK_SEL, 114 if many else curses.COLOR_GREEN, sel_bg)
+        # GitHub's greens on a dark background, as near as 256 colours get; with 8 colours the shade is in the glyph
+        heat = (236, 239, 22, 28, 35, 77) if many else \
+            (curses.COLOR_WHITE, curses.COLOR_WHITE) + (curses.COLOR_GREEN,) * 4
+        for pair, colour in zip(Colors.HEAT, heat):
+            curses.init_pair(pair, colour, bg)
+        Colors.heat_colours = many
 
 
 def show_cursor(on) -> None:
@@ -471,14 +479,16 @@ def validate_routine(v: dict, routine: Routine | None = None, order: str = "dmy"
 
 
 # The ? sheet: two columns of (heading, [(keys, what they do)]), one under the other when there's no room.
-# Keep it in step with App.handle, history_key, upcoming_key and Form.run.
+# Keep it in step with App.handle, history_key, upcoming_key, InsightsTab.key_press and Form.run.
 SHORTCUTS = [
     [("Tasks and routines", [("a", "add"), ("Space", "done · routine on/off"),
                              ("Backspace", "done on an earlier day"), ("Enter  e", "edit"),
                              ("d", "delete"), ("p", "change priority"), ("s", "sort by priority/time"),
                              ("u  r", "undo · redo")]),
-     ("Move", [("↑ ↓  j k", "one row"), ("PgUp PgDn", "a screenful"), ("Home End", "first · last (g G)")])],
-    [("Go to", [("← →  Tab", "previous · next tab"), ("1  2", "Today · Routines"), ("h", "History"),
+     ("Move", [("↑ ↓  j k", "one row"), ("PgUp PgDn", "a screenful"), ("Home End", "first · last (g G)")]),
+     ("Insights", [("↑ ↓  j k", "a day"), ("[ ]", "a week (PgUp PgDn: 4)"), ("Home End", "first day · today"),
+                   ("f  F", "next · previous filter")])],
+    [("Go to", [("← →  Tab", "previous · next tab"), ("1 2 3", "straight to a tab"), ("h", "History"),
                 ("l", "Upcoming"), ("Esc", "back to the tab"), ("q", "quit")]),
      ("While typing in a form", [("↑ ↓  Tab", "other fields"), ("Shift+← →", "select text"), ("Ctrl+W", "delete a word"),
                                  ("Ctrl+U", "clear the field"), ("Enter", "save"), ("Esc", "cancel")])],

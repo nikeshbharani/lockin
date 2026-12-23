@@ -9,7 +9,7 @@ from tests.terminal_driver import E2E, day_after
 
 KEYS = (["Up", "Down", "Left", "Right", "Tab", "Enter", "Escape", "Space", "Home", "End", "PPage", "NPage", "DC",
          "F1", "C-u", "C-w", "S-Left", "S-Right", "S-Home", "S-End"] + ["BSpace"] * 6
-        + list("aejkgGhhhlsurpdxy12?yy0/:7-") + ["é", "日"])
+        + list("aejkgGhhhlsurpdxy12?yy0/:7-") + list("3i3fF[]") + ["é", "日"])
 SIZES = [(80, 24), (200, 60), (40, 12), (20, 8), (8, 5), (5, 3)]
 
 

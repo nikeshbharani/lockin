@@ -13,6 +13,7 @@ from lockin_dates import day_name, upcoming_heading
 from lockin_db import Damaged, NewerVersion, StorageError
 from lockin_forms import (Colors, DoneBack, Sheet, cp, edit_date, fit, put, routine_form, show_cursor, strike,
                           task_form, validate_routine, validate_task, vlen)
+from lockin_insights_tab import InsightsTab
 from lockin_timer import reminders_running
 
 PRI_SHORT = {1: "!!!", 2: "!! ", 3: "!  "}
@@ -72,8 +73,9 @@ class Arrows:
 
 
 class App:
-    TABS = ["Today", "Routines"]
-    TAB_KEYS = {"1": 0, "t": 0, "2": 1}  # straight to a tab
+    TABS = ["Today", "Routines", "Insights"]
+    INSIGHTS = 2
+    TAB_KEYS = {"1": 0, "t": 0, "2": 1, "3": 2, "i": 2}  # straight to a tab
     TAB_STEPS = {"\t": 1, curses.KEY_RIGHT: 1, curses.KEY_BTAB: -1, curses.KEY_LEFT: -1}  # next/previous, going round
     MSG_SECONDS = 5  # how long a message covers the key hints in the footer
     IDLE_MS = 30_000  # wake up this often to catch midnight / external edits
@@ -82,7 +84,8 @@ class App:
         self.scr, self.store = scr, store
         self.arrows = Arrows(scr)
         self.tab = 0
-        self.sel = [0, 0]
+        self.sel = [0, 0, 0]
+        self.insights = InsightsTab(store)
         self.msg = ""
         self.confirm: tuple[str, callable] | None = None
         self.history = History(store)
@@ -128,6 +131,8 @@ class App:
     def items(self):
         if self.tab == 0:
             return self.store.today_tasks()
+        if self.tab == self.INSIGHTS:
+            return []  # the squares aren't a list
         return self.store.sorted_routines()
 
     # ---- drawing ----
@@ -169,6 +174,9 @@ class App:
         elif self.tab == 0 and self.view == "upcoming":
             info = fitting("Upcoming · scheduled for later", "Upcoming")
             put(s, 2, W - len(info) - 2, info, cp(Colors.ACCENT) | curses.A_BOLD)
+        elif self.tab == self.INSIGHTS:
+            info = fitting("The past year", "Year")
+            put(s, 2, W - len(info) - 2, info, cp(Colors.DIM))
         else:
             name = "Priority" if self.sort == "priority" else "Time"
             info = fitting(f"Sort: {name}", name)
@@ -184,6 +192,8 @@ class App:
             self.draw_upcoming(top, bottom, W, today)
         elif self.tab == 0:
             self.draw_today(items, sel, top, bottom, W, today)
+        elif self.tab == self.INSIGHTS:
+            self.insights.draw(s, top, bottom, W, today)
         else:
             self.draw_list(items, sel, top, bottom, W, self.draw_routine,
                            "No routines yet. Press  a  to add one (e.g. daily LeetCode at 7:00).")
@@ -194,6 +204,8 @@ class App:
             put(s, H - 1, 1, self.confirm[0] + "  (y/n)", cp(Colors.HIGH) | curses.A_BOLD)
         elif self.msg:
             put(s, H - 1, 1, self.msg, cp(Colors.HIGH) | curses.A_BOLD if self.msg_bad else cp(Colors.OK))
+        elif self.tab == self.INSIGHTS:
+            put(s, H - 1, 1, self.insights.hints(W - 2), cp(Colors.DIM))
         else:
             put(s, H - 1, 1, self.key_hints(W - 2), cp(Colors.DIM))
         s.noutrefresh()
@@ -204,11 +216,11 @@ class App:
         "today": ["a add", "␣ done", "Bksp done earlier", "e edit", "d delete", "u/r undo/redo", "s sort", "h history",
                   "l upcoming", "Tab routines", "? keys", "q quit"],
         "routines": ["a add", "e edit", "␣ on/off", "d delete", "u/r undo/redo", "s sort", "h history", "l upcoming",
-                     "Tab today", "? keys", "q quit"],
+                     "Tab insights", "? keys", "q quit"],
         "history": ["↑↓ scroll", "␣ reopen · mark done", "u/r undo/redo", "h/Esc back", "? keys", "q quit"],
         "upcoming": ["↑↓ move", "a add", "e edit", "d delete", "u/r undo/redo", "l/Esc back", "? keys", "q quit"],
     }
-    DROP = ["↑↓ move", "↑↓ scroll", "e edit", "s sort", "Tab routines", "Tab today", "Bksp done earlier", "u/r undo/redo",
+    DROP = ["↑↓ move", "↑↓ scroll", "e edit", "s sort", "Tab routines", "Tab insights", "Bksp done earlier", "u/r undo/redo",
             "l upcoming", "h history", "a add", "d delete"]
 
     def key_hints(self, width: int) -> str:
@@ -555,7 +567,7 @@ class App:
 
     # ---- actions ----
     def add(self) -> None:
-        if self.tab == 0:
+        if self.tab != 1:  # (from Insights too, as in the Windows app: a task)
             order = self.store.date_order
             res = task_form(None, order=order).run(self.scr, lambda v: validate_task(v, order=order))
             if res:
@@ -610,6 +622,8 @@ class App:
         self.check_day()
         if ch in ("q", "Q"):
             return True
+        if self.tab == self.INSIGHTS and self.view == "today":
+            return True  # nothing selected there for the key to act on
         ids = [it.id for it in self.items()]
         if not (self.tab == 0 and self.view != "today") and self.shown in ids:
             self.sel[self.tab] = ids.index(self.shown)
@@ -672,6 +686,11 @@ class App:
             here = self.back_tab if self.view != "today" else self.tab
             self.tab = self.TAB_KEYS[ch] if ch in self.TAB_KEYS else wrap(here + self.TAB_STEPS[ch], len(self.TABS))
             self.view, self.back_tab = "today", 0
+        elif self.tab == self.INSIGHTS and self.insights.key_press(ch, date.today()):
+            pass
+        elif self.tab == self.INSIGHTS and ch in ("s", "e", "d", " ", "x", "p", "\n", "\r",
+                                                    curses.KEY_ENTER, curses.KEY_DC) + DoneBack.BACK:
+            self.msg = "Insights only shows how it went: add and change tasks on Today and Routines"
         elif ch in Arrows.KEYS:
             self.sel[self.tab] = self.arrows.step(ch, self.sel[self.tab], len(items))
         elif ch in ("j", "k"):

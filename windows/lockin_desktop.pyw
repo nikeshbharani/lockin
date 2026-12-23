@@ -16,7 +16,7 @@ import sys
 import tkinter as tk
 import tkinter.messagebox as messagebox
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 HERE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
@@ -28,6 +28,7 @@ for p in (HERE, HERE.parent / "shared"):
 from lockin_core import PRIORITIES, DayEntry, DayRecord, Routine, Store, Task  # noqa: E402
 from lockin_core import History as UndoHistory  # noqa: E402
 from lockin_dates import day_name, upcoming_heading  # noqa: E402
+from lockin_insights import WEEKS, Insights, day_text, month_marks, trend_text, visible_weeks  # noqa: E402
 from lockin_db import Damaged, NewerVersion, StorageError  # noqa: E402
 from lockin_sheets import Confirm, DoneBack, Editor, Popover, Settings, Sheet, Shortcuts  # noqa: E402
 from lockin_system import (IS_WIN, Reminder, SingleInstance, WheelHook, Widget, dpi_aware, style_window,  # noqa: E402
@@ -39,7 +40,7 @@ from lockin_widgets import THEMES, Art, Fonts, Segmented, clip, draw_switch, mix
 
 @dataclass
 class Row:
-    kind: str                # task, later, entry, routine | head, note, stats, empty
+    kind: str                # task, later, entry, routine | head, note, stats, empty | filters, heat, facts
     item: object = None
     text: str = ""
     right: str = ""
@@ -56,7 +57,9 @@ class Row:
         return self.kind in ("task", "later", "entry", "routine")
 
 
-TABS = [("today", "Today"), ("routines", "Routines")]
+TABS = [("today", "Today"), ("routines", "Routines"), ("insights", "Insights")]
+# Insights' squares, GitHub's greens: pale to deep on a light background, deep to bright on a dark one
+HEAT = {True: ("#0e4429", "#006d32", "#26a641", "#39d353"), False: ("#9be9a8", "#40c463", "#30a14e", "#216e39")}
 # Upcoming and History open from their buttons in the header, not from tabs
 VIEWS = TABS + [("upcoming", "Upcoming"), ("history", "History")]
 
@@ -127,6 +130,11 @@ class App:
         self.view, self.back = "today", "today"
         self.sel = {v: 0 for v, _ in VIEWS}
         self.kb = False                 # the selection shows once the keyboard is used
+        self.ins_key = "all"            # Insights: the filter (all, routines, tasks, routine:<id>)
+        self.ins_cursor: date | None = None  # the day picked (None: today)
+        self.ins_right: int | None = None    # the week shown furthest right (None: this week)
+        self.ins_hover: date | None = None   # the day under the mouse
+        self._ins = None
         self.rows: list[Row] = []
         self.hover: tuple | None = None  # (row index, zone)
         self.head_hover = None
@@ -586,6 +594,28 @@ class App:
                 any_entries = any_entries or bool(rec.entries)
             if not any_entries:
                 rows.append(Row("note", text="Finished tasks show up here, by day."))
+        elif self.view == "insights":
+            ins = self.insights_data(today)
+            fs = ins.filters()
+            if self.ins_key not in dict(fs):
+                self.ins_key = "all"  # its routine was deleted
+            f = ins.figures(self.ins_key)
+            rows.append(Row("filters", item=fs))
+            rows.append(Row("heat", item=ins))
+            rows.append(Row("stats", item=[(f"{f.rate}%" if f.rate is not None else "–", "done · last 30 days"),
+                                           (f"{f.week_done}/{f.week_due}", "this week"),
+                                           (str(f.streak), "day streak")]))
+            facts = [("Longest streak", f"{f.longest} day{'s' * (f.longest != 1)}")]
+            if trend_text(f):
+                facts.append(("Last 30 days", trend_text(f).capitalize()))
+            if f.best:
+                facts += [("Best day", f"{f.best[0]}  ·  {f.best[1]}%"),
+                          ("Toughest day", f"{f.toughest[0]}  ·  {f.toughest[1]}%")]
+            if f.half_by:
+                facts.append(("Half your tasks done by", f.half_by))
+            facts.append(("Past year", f"{f.total} done" + (f" on {f.active_days} day{'s' * (f.active_days != 1)}"
+                                                              if f.total else "")))
+            rows.append(Row("facts", item=facts))
         else:
             rs = self.store.sorted_routines()  # pausing one doesn't move it
             if not rs:
@@ -599,6 +629,50 @@ class App:
             rows.append(Row("note", text="Each adds a task to Today on its days"))
             rows += [Row("routine", r) for r in rs]
         return rows
+
+    # ── Insights ──
+    def insights_data(self, today: date | None = None) -> Insights:
+        """Read once per change, not on every hover."""
+        today = today or date.today()
+        st = self.store
+        stamp = (st.log.stamp(), today, hash(tuple((t.id, t.title, t.done, t.date) for t in st.tasks)),
+                 hash(tuple((r.id, r.title, r.time, r.priority) for r in st.routines)))
+        if not self._ins or self._ins[0] != stamp:
+            self._ins = (stamp, Insights(st, today))
+        return self._ins[1]
+
+    def ins_day(self) -> date:
+        ins = self.insights_data()
+        self.ins_cursor = max(ins.start, min(self.ins_cursor or ins.today, ins.today))
+        return self.ins_cursor
+
+    def ins_move(self, days=0, to=None):
+        """Move the picked day (the keyboard), and show it."""
+        self.ins_cursor = to if to is not None else self.ins_day() + timedelta(days=days)
+        self.ins_day()
+        self.ins_hover = None
+        self.render_list()
+
+    def ins_filter(self, key=None, step=0):
+        keys = [k for k, _ in self.insights_data().filters()]
+        self.ins_key = key if key is not None else keys[(keys.index(self.ins_key) + step) % len(keys)]
+        self.render_list()
+
+    def ins_menu(self, row):
+        """The routine to show on its own."""
+        fs = row.item[3:]
+        x0, y0, x1, y1 = row.hit["chips"]["menu"]
+        y = y1 - self.cv.canvasy(0) + self.cv.winfo_y() + px(4)
+        items = [(("✓  " if k == self.ins_key else "     ") + label, lambda k=k: self.ins_filter(k), None) for k, label in fs]
+        self.popover = Popover(self, x0 + self.cv.winfo_x(), y, items)
+
+    def heat_colours(self) -> tuple:
+        """Nothing due, none done, then the four greens: dimmed with everything else behind a sheet."""
+        p = self.p
+        greens = HEAT[self.theme.dark]
+        if self.modal:
+            greens = tuple(mix(g, "#000000", 0.6 if self.theme.dark else 0.42) for g in greens)
+        return (mix(p.surf, p.text, .06), mix(p.surf, p.text, .15)) + greens
 
     def toggle_done(self):
         self.set_setting("show_done", not self.store.settings.get("show_done", False))
@@ -835,7 +909,7 @@ class App:
         for i, row in enumerate(self.rows):
             row.y0 = y
             row.y1 = y + self.draw_row(i)
-            y = row.y1 + (px(8) if row.selectable or row.kind in ("stats", "empty") else 0)
+            y = row.y1 + (px(8) if row.selectable or row.kind in ("stats", "empty", "heat", "facts") else 0)
         self.content_h = y + px(12)
         vh = max(1, cv.winfo_height())
         cv.configure(scrollregion=(0, 0, self.W, max(self.content_h, vh)))
@@ -1053,6 +1127,140 @@ class App:
             cv.create_text(x0 + px(14), y + h - px(10), text=small, font=f.small, anchor="sw", fill=p.muted, tags=tag)
         return h
 
+    def draw_filters(self, row, y, tag, state, zone):
+        """All · Routines · Tasks · one routine ▾"""
+        p, f, cv = self.p, ui.f, self.cv
+        fs = row.item
+        chips = [(k, label) for k, label in fs[:3]]
+        if len(fs) > 3:
+            mine = dict(fs).get(self.ins_key) if self.ins_key.startswith("routine:") else None
+            chips.append(("menu", f"{mine or 'One routine'}  ▾"))
+        x, h = self.mx, px(30)
+        hits = {}
+        for k, label in chips:
+            on = k == self.ins_key or (k == "menu" and self.ins_key.startswith("routine:"))
+            room = self.W - self.mx - x
+            text = clip(label, f.small_b, max(px(40), room - px(24)))
+            w = f.small_b.measure(text) + px(24)
+            if room < px(60):
+                break
+            hot = zone == f"chip:{k}"
+            fill = p.accent if on else (mix(p.surf2, p.text, .07) if hot else p.surf2)
+            rrect(cv, x, y + px(4), x + w, y + px(4) + h, h // 2, fill, p.bg, tags=tag)
+            cv.create_text(x + w / 2, y + px(4) + h / 2 - vc(f.small_b), text=text, font=f.small_b,
+                           fill=p.on_accent if on else (p.text if hot else p.muted), tags=tag)
+            hits[k] = (x, y + px(4), x + w, y + px(4) + h)
+            x += w + px(8)
+        row.hit = {"chips": hits}
+        return h + px(8)
+
+    def draw_heat(self, row, y, tag, state, zone):
+        """A year of days as squares, a column a week (Monday on top), pale to bright green by how much of
+        each day's list got done; the day picked or under the mouse is told about underneath."""
+        p, f, cv = self.p, ui.f, self.cv
+        ins: Insights = row.item
+        days = ins.days(self.ins_key)
+        colours = self.heat_colours()
+        x0, x1 = self.mx, self.W - self.mx
+        pad, lab = px(16), px(34)
+        cell, gap = px(12), px(3)
+        pitch = cell + gap
+        avail = x1 - pad - (x0 + pad + lab)
+        shown = max(1, min(WEEKS, (avail + gap) // pitch))
+        cursor = self.ins_day()
+        first, self.ins_right = visible_weeks(ins.start, ins.today, cursor, self.ins_right, shown)
+        last = first + shown - 1
+        gx = x1 - pad - (shown * pitch - gap)  # the squares, right-aligned: this week sits at the edge
+        top = y + px(14)
+        for w, month in month_marks(ins.start, first, last, min_gap=3):
+            cv.create_text(gx + (w - first) * pitch, top, text=month, font=f.small, fill=p.muted, anchor="nw", tags=tag)
+        gy = top + px(22)
+        for wd, label in ((0, "Mon"), (2, "Wed"), (4, "Fri")):
+            cv.create_text(x0 + pad, gy + wd * pitch + cell / 2 - vc(f.tiny), text=label, font=f.tiny, fill=p.faint,
+                           anchor="w", tags=tag)
+        radius = max(2, px(3))
+        for w in range(max(0, first), last + 1):
+            for wd in range(7):
+                d = ins.start + timedelta(weeks=w, days=wd)
+                if d > ins.today:
+                    break
+                lv = days[(d - ins.start).days].level
+                fill = colours[0 if lv is None else lv + 1]
+                ring = p.accent if d == cursor else None
+                img = ui.art.square(cell, radius, fill, p.surf, ring, max(1.5, ui.S * 2) if ring else 0)
+                cv.create_image(gx + (w - first) * pitch, gy + wd * pitch, image=img, anchor="nw", tags=tag)
+        grid_bottom = gy + 7 * pitch - gap
+        arrows = {}
+        if first > 0:
+            arrows["prev"] = (x0 + px(4), gy + 3 * pitch - px(6), x0 + pad + px(6), gy + 3 * pitch + cell + px(6))
+        if self.ins_right is not None:
+            arrows["next"] = (x1 - pad + px(1), gy + 3 * pitch - px(6), x1 - px(2), gy + 3 * pitch + cell + px(6))
+        for k, (ax0, ay0, ax1, ay1) in arrows.items():
+            cv.create_text((ax0 + ax1) / 2, (ay0 + ay1) / 2 - vc(f.h), text="‹" if k == "prev" else "›", font=f.h,
+                           fill=p.text if zone == k else p.faint, tags=tag)
+        # the line about one day, and the key to the shades
+        line_y = grid_bottom + px(18)
+        legend_y = line_y + px(30)
+        total = sum(x.done for x in days)
+        cv.create_text(x0 + pad, legend_y, text=f"{total} done in the past year", font=f.small, fill=p.muted,
+                       anchor="w", tags=tag)
+        lx = x1 - pad - f.small.measure("More")
+        cv.create_text(lx, legend_y, text="More", font=f.small, fill=p.muted, anchor="w", tags=tag)
+        lx -= px(6)
+        for c in reversed(colours[1:]):
+            lx -= cell
+            cv.create_image(lx, legend_y - cell / 2, image=ui.art.square(cell, radius, c, p.surf), anchor="nw", tags=tag)
+            lx -= gap
+        cv.create_text(lx - px(3), legend_y, text="Less", font=f.small, fill=p.muted, anchor="e", tags=tag)
+        h = legend_y + px(20) - y
+        rrect(cv, x0, y, x1, y + h, px(12), p.surf, p.bg, tags=(tag, tag + "bg"))
+        cv.tag_lower(tag + "bg")
+        row.hit = {"grid": (gx, gy, pitch, cell, first, shown), "arrows": arrows, "line": (x0 + pad, line_y, x1 - pad)}
+        self.draw_day_line(row, tag)
+        return h
+
+    def draw_day_line(self, row, tag):
+        """'Tue 15 Dec · 4 of 6 done · not done: Gym' for the day under the mouse, or else the one picked."""
+        p, f, cv = self.p, ui.f, self.cv
+        cv.delete(tag + "line")
+        ins: Insights = row.item
+        d = self.ins_hover or self.ins_day()
+        text = day_text(ins.day(self.ins_key, d), ins.today, ins.since)
+        name, _, rest = text.partition(" · ")
+        lx, ly, lx1 = row.hit["line"]
+        cv.create_text(lx, ly, text=name, font=f.small_b, fill=p.text, anchor="w", tags=(tag, tag + "line"))
+        if rest:
+            nx = lx + f.small_b.measure(name)
+            cv.create_text(nx, ly, text=clip("  ·  " + rest.replace(" · ", "  ·  "), f.small, lx1 - nx), font=f.small,
+                           fill=p.muted, anchor="w", tags=(tag, tag + "line"))
+
+    def heat_day_at(self, row, x, y) -> date | None:
+        gx, gy, pitch, cell, first, shown = row.hit["grid"]
+        if x < gx or y < gy:
+            return None
+        col, wd = int((x - gx) // pitch), int((y - gy) // pitch)  # (a gap belongs to the square before it)
+        if col >= shown or wd > 6:
+            return None
+        ins: Insights = row.item
+        d = ins.start + timedelta(weeks=first + col, days=wd)
+        return d if ins.start <= d <= ins.today else None
+
+    def draw_facts(self, row, y, tag, state, zone):
+        p, f, cv = self.p, ui.f, self.cv
+        x0, x1 = self.mx, self.W - self.mx
+        lh = px(30)
+        h = len(row.item) * lh + px(16)
+        rrect(cv, x0, y, x1, y + h, px(12), p.surf, p.bg, tags=tag)
+        for i, (label, value) in enumerate(row.item):
+            cy = y + px(8) + i * lh + lh / 2
+            if i:
+                cv.create_line(x0 + px(16), cy - lh / 2, x1 - px(16), cy - lh / 2, fill=mix(p.surf, p.line, .7), tags=tag)
+            cv.create_text(x0 + px(16), cy - vc(f.small), text=label, font=f.small, fill=p.muted, anchor="w", tags=tag)
+            vw = x1 - px(16) - (x0 + px(16) + f.small.measure(label) + px(16))
+            cv.create_text(x1 - px(16), cy - vc(f.small_b), text=clip(value, f.small_b, vw), font=f.small_b,
+                           fill=p.text, anchor="e", tags=tag)
+        return h
+
     def draw_empty(self, row, y, tag, state, zone):
         p, f, cv = self.p, ui.f, self.cv
         cx = self.W / 2
@@ -1091,6 +1299,15 @@ class App:
             return "switch" if x > x1 - px(76) else "body"
         if row.kind == "entry":
             return "body"
+        if row.kind == "filters" and row.hit:
+            return next((f"chip:{k}" for k, (hx0, hy0, hx1, hy1) in row.hit["chips"].items()
+                         if hx0 <= x < hx1 and hy0 <= y < hy1), None)
+        if row.kind == "heat" and row.hit:
+            for k, (hx0, hy0, hx1, hy1) in row.hit["arrows"].items():
+                if hx0 <= x < hx1 and hy0 <= y < hy1:
+                    return k
+            d = self.heat_day_at(row, x, y)
+            return f"day:{d.isoformat()}" if d else None
         if row.kind in ("head", "empty") and row.hit:
             hx0, hy0, hx1, hy1 = row.hit
             if hx0 <= x < hx1 and hy0 <= y < hy1:
@@ -1104,6 +1321,18 @@ class App:
         if new == self.hover:
             return
         old, self.hover = self.hover, new
+        heat = next((n for n, r in enumerate(self.rows) if r.kind == "heat"), None)
+        if heat is not None:
+            day = date.fromisoformat(zone[4:]) if i == heat and zone and zone.startswith("day:") else None
+            if day != self.ins_hover:
+                self.ins_hover = day
+                if old and old[0] == heat and i == heat and (zone or "").startswith("day:") \
+                        and (old[1] or "").startswith("day:"):
+                    self.draw_day_line(self.rows[heat], f"r{heat}")  # from day to day: only the line changes
+                    self.cv.configure(cursor="hand2")
+                    return
+                if heat not in {old[0] if old else None, i}:
+                    self.draw_row(heat)
         for h in {old[0] if old else None, i}:
             if h is not None and h < len(self.rows):
                 self.draw_row(h)
@@ -1148,6 +1377,18 @@ class App:
                 self.toggle_routine(row.item)
             elif zone == "body":
                 self.edit(row.item)
+        elif row.kind == "filters" and zone:
+            if zone == "chip:menu":
+                self.ins_menu(row)
+            else:
+                self.ins_filter(zone[5:])
+        elif row.kind == "heat" and zone:
+            if zone.startswith("day:"):
+                self.ins_cursor = date.fromisoformat(zone[4:])
+                self.render_list()
+            else:  # ‹ ›: a screenful of weeks
+                gx, gy, pitch, cell, first, shown = row.hit["grid"]
+                self.ins_move(-7 * shown if zone == "prev" else 7 * shown)
         elif zone == "action":
             row.action()
         elif zone == "cta":
@@ -1265,11 +1506,27 @@ class App:
             low = ks.lower()
             action = {"n": self.add, "z": lambda: self.undo_redo(shift), "y": lambda: self.undo_redo(True),
                       "comma": lambda: Settings(self), "w": self.on_close, "q": self.quit, "s": self.toggle_sort,
-                      "1": lambda: self.set_view("today"), "2": lambda: self.set_view("routines")}.get(low)
+                      "1": lambda: self.set_view("today"), "2": lambda: self.set_view("routines"),
+                      "3": lambda: self.set_view("insights")}.get(low)
             if action:
                 action()
                 return "break"
             return None
+        if self.view == "insights" and not ctrl:
+            step = {"Up": -1, "Down": 1, "bracketleft": -7, "bracketright": 7, "Prior": -28, "Next": 28}.get(ks)
+            step = step or {"k": -1, "j": 1}.get(ch)
+            if shift and ks in ("Left", "Right"):
+                step = -7 if ks == "Left" else 7
+            if step:
+                self.ins_move(step)
+                return "break"
+            if ks in ("Home", "End") or ch in ("g", "G"):
+                ins = self.insights_data()
+                self.ins_move(to=ins.start if ks == "Home" or ch == "g" else ins.today)
+                return "break"
+            if ch in ("f", "F"):
+                self.ins_filter(step=1 if ch == "f" else -1)
+                return "break"
         if ks in ("Tab", "ISO_Left_Tab", "Left", "Right"):
             keys = [k for k, _ in TABS]
             back = shift or ks in ("ISO_Left_Tab", "Left")
@@ -1280,6 +1537,7 @@ class App:
             "a": self.add, "n": self.add, "+": self.add,
             "1": lambda: self.set_view("today"), "t": lambda: self.set_view("today"),
             "2": lambda: self.set_view("routines"),
+            "3": lambda: self.set_view("insights"), "i": lambda: self.set_view("insights"),
             "h": lambda: self.toggle_view("history"), "u": lambda: self.toggle_view("upcoming"),
             "r": lambda: self.set_view("today" if self.view == "routines" else "routines"),
             "s": self.toggle_sort, "w": self.show_widget, "q": self.on_close,

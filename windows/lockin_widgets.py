@@ -187,6 +187,19 @@ class Art:
             layers = [(fill, lambda x, y: dist(x, y) - r)]
         return self.raster(("corner", r, fill, bg, which, outline, bw), r, r, bg, layers)
 
+    def square(self, size, radius, fill, bg, outline=None, bw=0.0):
+        """A rounded square (an Insights day), optionally ringed in another colour (the day picked)."""
+        c, h = size / 2, size / 2
+
+        def dist(x, y, inset=0.0):  # signed distance to the rounded square, shrunk by `inset`
+            k = h - inset - radius
+            dx, dy = max(abs(x - c) - k, 0), max(abs(y - c) - k, 0)
+            inside = min(max(abs(x - c) - k, abs(y - c) - k), 0)
+            return math.hypot(dx, dy) + inside - radius
+
+        layers = [(outline, dist), (fill, lambda x, y: dist(x, y, bw))] if outline else [(fill, dist)]
+        return self.raster(("square", size, radius, fill, bg, outline, bw), size, size, bg, layers)
+
     def disc(self, size, color, bg):
         c = size / 2
         return self.raster(("disc", size, color, bg), size, size, bg,

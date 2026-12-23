@@ -1,0 +1,275 @@
+"""LockIN's Insights: how each day went, as the shades of a GitHub-style grid of squares, and the figures under it.
+
+Both apps draw from this, so they always agree. Everything comes from what LockIN already records: each day's
+outcome for every task (lockin.db's task_days), and today's board for the day still going.
+
+What counts:
+- A day's share is the tasks done out of the tasks due that day. A paused routine wasn't due, so it never counts
+  against you. A one-off task left open counts as not done on each day it waited.
+- Days the computer was off are worked out from your routines (as History does): their routines count as missed.
+- Days before LockIN kept full records only know what was finished, so they get a middle shade.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+
+WEEKS = 53  # how far back the grid goes: a year, in whole weeks (Monday first)
+DAY_NAMES_LONG = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+KINDS = [("all", "All"), ("routines", "Routines"), ("tasks", "Tasks")]
+MIN_WEEKS_FOR_WEEKDAYS = 3  # each weekday needs this many days with something due before it's compared
+MIN_TIMES = 5               # finished tasks with a time before "half done by" is worked out
+
+
+@dataclass
+class Day:
+    """One square: what was due that day and what got done, for the filter it was worked out for."""
+    day: date
+    done: int = 0
+    due: int = 0               # 0: nothing was due
+    known: bool = True         # False: before full records, when only finished tasks were kept
+    estimated: bool = False    # LockIN wasn't running that day; worked out from the routines
+    today: bool = False        # still going
+    left: list[str] = field(default_factory=list)  # titles not done (missed, carried, or still open today)
+
+    @property
+    def level(self) -> int | None:
+        """The shade: None for nothing due, 0 for none done, 1 to 4 for a third, two thirds, most, and all done."""
+        if not self.due and not self.done:
+            return None
+        if not self.known:
+            return 2  # finished tasks are known, what was planned isn't
+        if not self.done:
+            return None if self.today else 0  # today isn't over: nothing done yet isn't a miss yet
+        share = self.done / max(self.due, self.done)
+        return 4 if share >= 1 else 3 if share > 2 / 3 else 2 if share > 1 / 3 else 1
+
+
+@dataclass
+class Figures:
+    """The numbers under the grid, for one filter."""
+    streak: int = 0            # days in a row with something done; today not counting yet doesn't break it
+    longest: int = 0
+    total: int = 0             # finished in the grid's year
+    active_days: int = 0       # days in that year with something done
+    rate: int | None = None    # % of what was due that got done, in the last 30 days (today left out)
+    rate_before: int | None = None  # the same for the 30 days before those, for the trend
+    week_done: int = 0         # this week, Monday to today
+    week_due: int = 0
+    best: tuple[str, int] | None = None     # the weekday with the highest share, and its %
+    toughest: tuple[str, int] | None = None  # the lowest
+    half_by: str | None = None  # by this time of day, half of the finished tasks were done
+
+
+def pct(done: int, due: int) -> int | None:
+    return round(100 * done / due) if due else None
+
+
+def grid_start(today: date) -> date:
+    """The Monday the grid starts on: WEEKS whole weeks, ending with this one."""
+    return today - timedelta(days=today.weekday()) - timedelta(weeks=WEEKS - 1)
+
+
+class Insights:
+    """Read once, then ask for any filter. A filter is "all", "routines", "tasks" or "routine:<id>"."""
+
+    def __init__(self, store, today: date | None = None):
+        self.store = store
+        self.today = today or date.today()
+        self.start = grid_start(self.today)
+        with store.log.guard("read your history"):
+            self.rows = store.log.day_rows(self.start.isoformat(), (self.today - timedelta(days=1)).isoformat())
+            self.since = store.log.recording_since()
+            self.times = store.log.done_times(self.start.isoformat())
+        self.board = store.today_tasks(self.today)
+        self._days: dict[str, list[Day]] = {}
+
+    # ---------- filters ----------
+    def filters(self) -> list[tuple[str, str]]:
+        """(key, label): All, Routines, Tasks, then each routine on its own."""
+        return KINDS + [(f"routine:{r.id}", r.title) for r in self.store.sorted_routines()]
+
+    @staticmethod
+    def matches(key: str, kind: str, routine_id: str | None) -> bool:
+        if key == "all":
+            return True
+        if key == "routines":
+            return bool(routine_id) or kind == "routine"
+        if key == "tasks":
+            return kind == "task" and not routine_id
+        if key.startswith("routine:"):
+            return routine_id == key[8:]
+        return False
+
+    # ---------- the squares ----------
+    def days(self, key: str = "all") -> list[Day]:
+        """Every day from the grid's first Monday to today, in order."""
+        if key not in self._days:
+            self._days[key] = self._work_out(key)
+        return self._days[key]
+
+    def _work_out(self, key: str) -> list[Day]:
+        out = {}
+        d = self.start
+        while d <= self.today:
+            out[d.isoformat()] = Day(d, known=bool(self.since) and d.isoformat() >= self.since, today=d == self.today)
+            d += timedelta(days=1)
+        for r in self.rows:
+            if r["outcome"] == "paused" or not self.matches(key, r["kind"], r["routine_id"]):
+                continue
+            day = out.get(r["day"])
+            if day is None:
+                continue
+            day.due += 1
+            if r["outcome"] == "done":
+                day.done += 1
+            else:
+                day.left.append((r["priority"], r["time"] or "99", r["title"]))
+            day.estimated = day.estimated or bool(r["estimated"])
+        now = out[self.today.isoformat()]
+        now.known = True
+        for t in self.board:
+            if not self.matches(key, "routine" if t.routine_id else "task", t.routine_id):
+                continue
+            now.due += 1
+            if t.done:
+                now.done += 1
+            else:
+                now.left.append((t.priority, t.time or "99", t.title))
+        for day in out.values():  # most important first, as History lists them
+            day.left = [title for *_, title in sorted(day.left)]
+        return list(out.values())
+
+    def day(self, key: str, d: date) -> Day | None:
+        i = (d - self.start).days
+        days = self.days(key)
+        return days[i] if 0 <= i < len(days) else None
+
+    # ---------- the figures ----------
+    def figures(self, key: str = "all") -> Figures:
+        days = self.days(key)
+        f = Figures()
+        f.total = sum(x.done for x in days)
+        f.active_days = sum(1 for x in days if x.done)
+
+        # streaks: a day with something done keeps it going. "All" breaks on any day with nothing done, as the
+        # top bar does; a filter skips days when nothing of its kind was due (a Mon/Wed/Fri routine's Tuesdays).
+        def counts(x: Day) -> bool | None:  # True: keeps it going, False: breaks it, None: skipped
+            if x.done:
+                return True
+            return None if key != "all" and not x.due else False
+
+        run = 0
+        for x in days:
+            c = counts(x)
+            if c is None:
+                continue
+            run = run + 1 if c else 0
+            f.longest = max(f.longest, run)
+        if key == "all":
+            f.streak = self.store.streak(self.today)  # the top bar's own figure, which also sees older days
+        else:
+            for x in reversed(days):
+                c = counts(x)
+                if x.today and not c:
+                    continue  # not done yet today: the streak isn't broken
+                if c is None:
+                    continue
+                if not c:
+                    break
+                f.streak += 1
+        f.longest = max(f.longest, f.streak)
+
+        past = [x for x in days if not x.today and x.known]
+        last30 = [x for x in past if (self.today - x.day).days <= 30]
+        before = [x for x in past if 30 < (self.today - x.day).days <= 60]
+        f.rate = pct(sum(x.done for x in last30), sum(x.due for x in last30))
+        enough = sum(1 for x in before if x.due) >= 7  # a trend from a couple of days says nothing
+        f.rate_before = pct(sum(x.done for x in before), sum(x.due for x in before)) if enough else None
+
+        monday = self.today - timedelta(days=self.today.weekday())
+        week = [x for x in days if x.day >= monday]
+        f.week_done, f.week_due = sum(x.done for x in week), sum(x.due for x in week)
+
+        by_wd: dict[int, list[Day]] = {}
+        for x in past:
+            if x.due:
+                by_wd.setdefault(x.day.weekday(), []).append(x)
+        shares = {wd: pct(sum(x.done for x in xs), sum(x.due for x in xs))
+                  for wd, xs in by_wd.items() if len(xs) >= MIN_WEEKS_FOR_WEEKDAYS}
+        if len(shares) >= 2 and max(shares.values()) != min(shares.values()):
+            hi = max(shares, key=lambda wd: (shares[wd], -wd))
+            lo = min(shares, key=lambda wd: (shares[wd], wd))
+            f.best, f.toughest = (DAY_NAMES_LONG[hi], shares[hi]), (DAY_NAMES_LONG[lo], shares[lo])
+
+        times = sorted(t for kind, rid, t in self.times if self.matches(key, kind, rid))
+        if len(times) >= MIN_TIMES:
+            f.half_by = times[(len(times) - 1) // 2]
+        return f
+
+
+# ---------- the grid's layout, the same in both apps ----------
+def visible_weeks(start: date, today: date, cursor: date, right: int | None, shown: int) -> tuple[int, int | None]:
+    """Which weeks fit: (the first week shown, what to remember as `right` next time). Weeks count from the
+    grid's first Monday. `right` is the week shown last (None: this week, so new weeks come into view by
+    themselves); the cursor's week is always shown."""
+    this_week = (today - start).days // 7
+    cur = (cursor - start).days // 7
+    last = this_week if right is None else right
+    if cur > last:
+        last = cur
+    elif cur < last - shown + 1:
+        last = cur + shown - 1
+    last = max(min(shown, this_week + 1) - 1, min(last, this_week))
+    return last - shown + 1, None if last == this_week else last
+
+
+def month_marks(start: date, first: int, last: int, min_gap: int = 2) -> list[tuple[int, str]]:
+    """(week, "Jan") for each month name over the grid: over the week holding the month's 1st, and over the
+    first week shown too, unless that would run into the next name (closer than `min_gap` weeks)."""
+    marks = []
+    for w in range(max(0, first), last + 1):
+        monday = start + timedelta(weeks=w)
+        sunday = monday + timedelta(days=6)
+        if sunday.day <= 7:  # the 1st is in this week
+            marks.append((w, sunday.strftime("%b")))
+        elif w == max(0, first):
+            marks.append((w, monday.strftime("%b")))
+    if len(marks) > 1 and marks[0][0] == max(0, first) and marks[1][0] - marks[0][0] < min_gap:
+        marks.pop(0)
+    return marks
+
+
+# ---------- words, the same in both apps ----------
+def day_text(x: Day | None, today: date, since: str | None) -> str:
+    """The line under the grid for the day the cursor is on: 'Tue 15 Dec · 4 of 6 done · not done: Gym, Water'."""
+    if x is None:
+        return ""
+    name = "Today" if x.day == today else "Yesterday" if (today - x.day).days == 1 else f"{x.day:%a} {x.day.day} {x.day:%b}"
+    if x.day > today:
+        return name
+    if not x.due and not x.done:
+        if not x.known and (not since or x.day.isoformat() < since):
+            return f"{name} · before LockIN's records"
+        return f"{name} · nothing due"
+    if not x.known:
+        return f"{name} · {x.done} done (only finished tasks were kept then)"
+    parts = [name, f"{x.done} of {x.due} {'so far' if x.today else 'done'}"]
+    if x.left:
+        parts.append(("open: " if x.today else "not done: ") + ", ".join(x.left))
+    if x.estimated:
+        parts.append("worked out: LockIN wasn't open")
+    return " · ".join(parts)
+
+
+def trend_text(f: Figures) -> str:
+    """'up 6 points on the 30 days before', or '' when there's nothing to compare with."""
+    if f.rate is None or f.rate_before is None:
+        return ""
+    d = f.rate - f.rate_before
+    return "the same as the 30 days before" if d == 0 else \
+        f"{'up' if d > 0 else 'down'} {abs(d)} point{'s' * (abs(d) != 1)} on the 30 days before"
+
+
+def plural(n: int, what: str) -> str:
+    return f"{n} {what}{'s' * (n != 1)}"

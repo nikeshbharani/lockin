@@ -6,6 +6,7 @@ A simple daily checklist with routines. Open it and you see **today's tasks, in 
 - **Routines**: things that repeat. Set one up once and it lands on your Today board by itself:
   every day, weekdays, weekends, chosen days (e.g. Mon/Wed/Fri) or one specific date, with an optional
   time and reminder.
+- **Insights**: your year as a grid of green squares, one a day, and the numbers that say how it's going.
 - Dark theme everywhere. Desktop widget on Windows, waybar module on Linux.
 
 | Version | Folder | Tech |
@@ -15,7 +16,7 @@ A simple daily checklist with routines. Open it and you see **today's tasks, in 
 
 Both apps share the same core (`shared/`) and keep everything in one SQLite database, `lockin.db`:
 your board, routines and settings, and a record of everything that happens (tasks added, edited, ticked, missed,
-deleted; routines paused; and more), which feeds History and future insights. Its tables and every field are
+deleted; routines paused; and more), which feeds History and Insights. Its tables and every field are
 described in [docs/history-db.md](docs/history-db.md). The file is the same on Linux and Windows.
 An Android version is planned.
 
@@ -30,6 +31,26 @@ An Android version is planned.
 - Routines sort the same two ways, by time to begin with. A paused routine keeps its place in the list.
 - Editing a routine also updates today's copy if you haven't finished it yet.
 - A task given a later date waits in **Upcoming** and joins the board on its day.
+
+## Insights
+
+The third tab, in both apps. A year of days as squares, a column a week with Monday on top, like GitHub's:
+
+- **The shade is the share of that day's list you got done**, not how many: 3 of 3 is as green as 10 of 10.
+  Pale green is up to a third, then up to two thirds, then most, and the brightest is everything. Grey is a day with
+  tasks and none done; the faintest squares had nothing due. Today stays plain until you tick something.
+- **What counts:** a paused routine wasn't due, so it never counts against you. A one-off task left open counts as
+  not done on each day it waited. Days the computer was off are worked out from your routines, as History does.
+  Days before LockIN kept full records only know what was finished, so they get a middle shade.
+- **Filters:** All, Routines, one-off Tasks, or one routine on its own (then a square is simply done or missed, and
+  days it isn't due are left blank).
+- **The day picked** (today to begin with) is told about under the squares: "Tue 15 Dec · 4 of 6 done · not done:
+  Gym, Water plants".
+- **Under that**, for the filter: your streak and longest streak (a routine's skips the days it isn't due), the share
+  done in the last 30 days and how it compares with the 30 before, this week so far, your best and toughest weekday
+  (after three weeks), the time of day by which half your tasks are done, and the year's total.
+
+Insights only reads: change tasks on Today and Routines. `a` still adds a task.
 
 ---
 
@@ -58,12 +79,17 @@ third, ticked and struck through.
 | `l` | upcoming: tasks for later days | the same (`Esc` comes back here) |
 | `s` | switch sort: priority ↔ time | the same (sorted on its own) |
 | `p` | cycle priority | |
-| `←` / `→`, `Tab` | switch tab | switch tab |
+| `←` / `→`, `Tab` | switch tab (Today → Routines → Insights, and round) | switch tab |
 | `↑↓` / `jk` | move (wraps around at the ends) | the same |
 | mouse wheel, trackpad | scroll (stops at the ends) | the same |
 | `PgUp` / `PgDn` | move a screenful (stops at the ends) | the same |
 | `?` / `F1` | the shortcuts list (again closes it) | the same |
 | `q` | quit | quit |
+
+**Insights** (`3` or `i`, or `←`/`→`): `↑↓`/`jk` move a day, `[` `]` (or `Shift+←→`) a week and `PgUp`/`PgDn` four,
+`Home`/`End` go to the first day and today. `f` and `F` go through the filters: All, Routines, Tasks, then each routine.
+A narrow terminal shows the latest weeks that fit (`‹` says there are more), following the day you move to. Without
+256 colours the shades are drawn as `░ ▒ ▓ █`.
 
 **History** (`h` on the Today tab) shows the last 30 days in place of the Today list, newest first: what you
 finished each day (`[✓]`), what you missed (`[✗]`, a routine's task left undone) and what moved on unfinished
@@ -167,7 +193,9 @@ Data: `~/.local/share/lockin/lockin.db` (set `LOCKIN_HOME` to use another folder
 - The top shows the day and date, how many tasks are to go today, your streak and a progress bar.
   Finished tasks fold away under **Done · N** (click it to show them). A task's ring colour is its
   priority; only High is also written out, and Overdue in red.
-- Two tabs: **Today** and **Routines**. Buttons at the top open **Upcoming** (calendar, with a count of
+- Three tabs: **Today**, **Routines** and **Insights** (see [Insights](#insights)). On Insights, hover over a
+  square to see that day, click one to pick it, and use the buttons above for the filters (the last one lists your
+  routines). A narrow window shows the latest weeks that fit; `‹` and `›` move through the year. Buttons at the top open **Upcoming** (calendar, with a count of
   tasks given a later date, by day) and **History** (clock: the last 30 days, with your completion rate
   and streak); press one again to go back. The same views as the terminal app.
 - **+ New task** (bottom right, or `A`) opens the form inside the window: name, priority, day, time
@@ -202,7 +230,9 @@ Data: `~/.local/share/lockin/lockin.db` (set `LOCKIN_HOME` to use another folder
 | `Ctrl+Z`, `Ctrl+Y` / `Ctrl+Shift+Z` | undo / redo (last 5 changes) |
 | `u` / `h` | Upcoming / History (again or `Esc` goes back) |
 | `r` | Routines (again goes back to Today) |
-| `←` `→`, `Tab` / `Shift+Tab`, `1` / `2` | switch tab |
+| `←` `→`, `Tab` / `Shift+Tab`, `1` / `2` / `3`, `i` | switch tab (`i`: Insights) |
+| on Insights: `↑↓` / `jk`, `[` `]` / `Shift+←→`, `PgUp`/`PgDn`, `Home`/`End` | the day before or after, a week, four weeks, the first day or today |
+| on Insights: `f` / `Shift+F` | next / previous filter |
 | `?` / `F1` | the shortcuts list (again closes it) |
 | `↑↓` / `jk`, `Home`/`End`, `g`/`G` | move (`↑↓` wrap around at the ends) |
 | `w` | switch to the widget |
@@ -239,7 +269,8 @@ python3 -m unittest      # from the repo's folder; add -v to list them
 and several processes at once. `test_lockin_core` covers parsing, every repeat rule, once-per-day spawning, delete-stays-deleted, carry-over,
 sorting, reminders and undo. `test_lockin_history` covers the record: events for every kind of change,
 closing a day (done, missed, carried, paused), estimated days, the yearly backup and export.
-`test_lockin_done_on` covers finishing a task on an earlier day, and undoing it. `test_lockin_terminal` covers the `lockin` commands: reminders, Waybar and what they refuse.
+`test_lockin_done_on` covers finishing a task on an earlier day, and undoing it. `test_lockin_insights` covers
+Insights: the shades, filters, streaks, rates, weekdays and timing. `test_lockin_terminal` covers the `lockin` commands: reminders, Waybar and what they refuse.
 
 ### End-to-end tests (terminal app)
 
@@ -254,5 +285,5 @@ python3 -m unittest tests.e2e_days                           # one file
 `e2e_board` covers adding, ticking, undo, "Done back then" and History. `e2e_forms` covers selecting text, long
 titles, Chinese and Japanese text and tiny windows. `e2e_days` covers midnight and days going by with the board open
 (LockIN is told a different date; see `tests/run_lockin.py`). `e2e_terminals` covers odd terminal types,
-`e2e_scrolling` scrolling against key presses, `e2e_install` the installer and `e2e_random` random keys
+`e2e_insights` the Insights tab, `e2e_scrolling` scrolling against key presses, `e2e_install` the installer and `e2e_random` random keys
 (`LOCKIN_E2E_SEED` replays a run).
