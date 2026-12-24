@@ -462,7 +462,7 @@ class Settings(Sheet):
 SHORTCUTS = [
     ("Anywhere", [
         ("A  ·  N  ·  Ctrl+N", "New task (a routine on Routines)"),
-        ("1  2  3  ·  ← →  ·  Tab", "Today · Routines · Insights"),
+        ("1  2  3  ·  Tab  ·  Shift+Tab", "Today · Routines · Insights"),
         ("I", "Insights"),
         ("R", "Routines (again: back to Today)"),
         ("U", "Upcoming: tasks for later days (again or Esc: back)"),
@@ -485,10 +485,12 @@ SHORTCUTS = [
         ("P", "Next priority"),
     ]),
     ("On Insights", [
-        ("↑ ↓  ·  J K", "The day before · after"),
-        ("[ ]  ·  Shift+← →", "A week back · on  (PgUp/PgDn: 4 weeks)"),
+        ("↑ ↓", "The day before · after, going round through Needs a look"),
+        ("← →", "A week back · on  (PgUp/PgDn: 4 weeks)"),
         ("Home  ·  End", "The first day · today"),
         ("F  ·  Shift+F", "Next · previous filter: all, routines, tasks, one routine"),
+        ("Esc", "From Needs a look back to the days"),
+        ("T  ·  W", "On a stuck task: tomorrow · keep it a week"),
     ]),
     ("In a form", [
         ("Tab", "Next field   ← →  change a choice"),

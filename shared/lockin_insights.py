@@ -19,6 +19,9 @@ DAY_NAMES_LONG = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Satur
 KINDS = [("all", "All"), ("routines", "Routines"), ("tasks", "Tasks")]
 MIN_WEEKS_FOR_WEEKDAYS = 3  # each weekday needs this many days with something due before it's compared
 MIN_TIMES = 5               # finished tasks with a time before "half done by" is worked out
+STUCK_DAYS = 3              # a one-off task still open this many days after its date is stuck
+STUCK_MOVES = 3             # ... and so is one moved to a later date this many times
+KEEP_DAYS = 7               # "Keep it" takes a stuck task off the list for this long
 
 
 @dataclass
@@ -82,6 +85,7 @@ class Insights:
             self.since = store.log.recording_since()
             self.times = store.log.done_times(self.start.isoformat())
         self.board = store.today_tasks(self.today)
+        self.stuck = stuck_tasks(store, self.today)
         self._days: dict[str, list[Day]] = {}
 
     # ---------- filters ----------
@@ -206,6 +210,60 @@ class Insights:
         if len(times) >= MIN_TIMES:
             f.half_by = times[(len(times) - 1) // 2]
         return f
+
+
+# ---------- needs a look ----------
+@dataclass
+class Stuck:
+    """A one-off task that keeps not getting done: still open days after its date, or moved again and again."""
+    task: object               # the Task
+    waiting: int               # days since its date (0 if it isn't due yet)
+    moved: int                 # times its date was changed to a later one
+
+    def text(self) -> str:
+        """'waiting 12 days · moved 3 times'"""
+        parts = [f"waiting {plural(self.waiting, 'day')}"] if self.waiting >= STUCK_DAYS else []
+        if self.moved >= STUCK_MOVES or (parts and self.moved):
+            parts.append(f"moved {plural(self.moved, 'time')}")
+        return " · ".join(parts)
+
+
+def kept(store, today: date) -> dict[str, str]:
+    """Tasks taken off the list with "Keep it", and the day each comes back: only those still to come back."""
+    raw = store.settings.get("kept")
+    return {k: v for k, v in raw.items() if isinstance(v, str) and v > today.isoformat()} \
+        if isinstance(raw, dict) else {}
+
+
+def stuck_tasks(store, today: date | None = None) -> list[Stuck]:
+    """The stuck one-off tasks, the longest stuck first. Routine tasks are left out: a routine that keeps being
+    missed shows in the routines' health instead."""
+    today = today or date.today()
+    open_ = [t for t in store.tasks if not t.done and not t.routine_id]
+    with store.log.guard("read your history"):
+        moves = store.log.date_moves([t.id for t in open_])
+    hidden = kept(store, today)
+    out = []
+    for t in open_:
+        try:
+            waiting = max(0, (today - date.fromisoformat(t.date)).days)
+        except ValueError:
+            continue
+        moved = moves.get(t.id, 0)
+        if (waiting >= STUCK_DAYS or moved >= STUCK_MOVES) and t.id not in hidden:
+            out.append(Stuck(t, waiting, moved))
+    return sorted(out, key=lambda s: (-s.waiting, -s.moved, s.task.priority, s.task.title.lower()))
+
+
+def keep_for_now(store, task_id: str, today: date | None = None) -> date:
+    """"Keep it": the task is still on, so it leaves the list for KEEP_DAYS. Returns the day it comes back."""
+    today = today or date.today()
+    back = today + timedelta(days=KEEP_DAYS)
+    still = {t.id for t in store.tasks if not t.done}
+    marks = {k: v for k, v in kept(store, today).items() if k in still}  # (finished or deleted ones go)
+    marks[task_id] = back.isoformat()
+    store.set_setting("kept", marks)
+    return back
 
 
 # ---------- the grid's layout, the same in both apps ----------

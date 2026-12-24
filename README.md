@@ -50,7 +50,13 @@ The third tab, in both apps. A year of days as squares, a column a week with Mon
   done in the last 30 days and how it compares with the 30 before, this week so far, your best and toughest weekday
   (after three weeks), the time of day by which half your tasks are done, and the year's total.
 
-Insights only reads: change tasks on Today and Routines. `a` still adds a task.
+**Needs a look**, at the bottom: **stuck tasks**, the one-off tasks that keep not getting done. A task is stuck when
+it's still open 3 days after its date, or when you've moved it to a later date 3 times (a move you undo doesn't
+count): "Plan the trip · waiting 12 days · moved 3 times", the longest stuck first. Deal with one there: mark it done,
+put it on tomorrow, edit it (make it smaller, or give it a date), drop it, or **keep it**, when you really are still on
+it: it leaves the list for a week, then comes back if it's still open. Each can be undone.
+
+Apart from that list, Insights only reads: change tasks on Today and Routines. `a` still adds a task.
 
 ---
 
@@ -79,15 +85,21 @@ third, ticked and struck through.
 | `l` | upcoming: tasks for later days | the same (`Esc` comes back here) |
 | `s` | switch sort: priority ↔ time | the same (sorted on its own) |
 | `p` | cycle priority | |
-| `←` / `→`, `Tab` | switch tab (Today → Routines → Insights, and round) | switch tab |
+| `Tab` / `Shift+Tab` | switch tab (Today → Routines → Insights, and round) | switch tab |
 | `↑↓` / `jk` | move (wraps around at the ends) | the same |
 | mouse wheel, trackpad | scroll (stops at the ends) | the same |
 | `PgUp` / `PgDn` | move a screenful (stops at the ends) | the same |
 | `?` / `F1` | the shortcuts list (again closes it) | the same |
 | `q` | quit | quit |
 
-**Insights** (`3` or `i`, or `←`/`→`): `↑↓`/`jk` move a day, `[` `]` (or `Shift+←→`) a week and `PgUp`/`PgDn` four,
-`Home`/`End` go to the first day and today. `f` and `F` go through the filters: All, Routines, Tasks, then each routine.
+**Insights** (`3` or `i`, or `Tab`) opens on the first stuck task under **Needs a look**, or on today if nothing is
+stuck. Two areas take the arrow keys, one at a time:
+- **The days:** `↑↓` move a day, up and down the week's column as it looks, and `←→` a week. `PgUp`/`PgDn` move four
+  weeks, `Home`/`End` go to the first day and today.
+- **Needs a look:** `↑↓` move through the stuck tasks. On a task, `Space` marks it done, `t` puts it on tomorrow, `e`
+  edits it, `d` drops it, `w` keeps it (off the list for a week). `Esc` goes back to the days.
+- `↑↓` go round one loop: down the week's column, off its bottom into the list, off the list's bottom back to the
+  top of the week (and the other way with `↑`). With nothing stuck, they go round the week's column. `f` and `F` go through the filters: All, Routines, Tasks, then each routine.
 A narrow terminal shows the latest weeks that fit (`‹` says there are more), following the day you move to. Without
 256 colours the shades are drawn as `░ ▒ ▓ █`.
 
@@ -195,7 +207,9 @@ Data: `~/.local/share/lockin/lockin.db` (set `LOCKIN_HOME` to use another folder
   priority; only High is also written out, and Overdue in red.
 - Three tabs: **Today**, **Routines** and **Insights** (see [Insights](#insights)). On Insights, hover over a
   square to see that day, click one to pick it, and use the buttons above for the filters (the last one lists your
-  routines). A narrow window shows the latest weeks that fit; `‹` and `›` move through the year. Buttons at the top open **Upcoming** (calendar, with a count of
+  routines). A narrow window shows the latest weeks that fit; `‹` and `›` move through the year. Under
+  **Needs a look**, a stuck task's ring marks it done, **Tomorrow** and **Keep it** do what they say, a click on the
+  rest edits it, and right-click has them all plus **Drop**. Buttons at the top open **Upcoming** (calendar, with a count of
   tasks given a later date, by day) and **History** (clock: the last 30 days, with your completion rate
   and streak); press one again to go back. The same views as the terminal app.
 - **+ New task** (bottom right, or `A`) opens the form inside the window: name, priority, day, time
@@ -230,9 +244,10 @@ Data: `~/.local/share/lockin/lockin.db` (set `LOCKIN_HOME` to use another folder
 | `Ctrl+Z`, `Ctrl+Y` / `Ctrl+Shift+Z` | undo / redo (last 5 changes) |
 | `u` / `h` | Upcoming / History (again or `Esc` goes back) |
 | `r` | Routines (again goes back to Today) |
-| `←` `→`, `Tab` / `Shift+Tab`, `1` / `2` / `3`, `i` | switch tab (`i`: Insights) |
-| on Insights: `↑↓` / `jk`, `[` `]` / `Shift+←→`, `PgUp`/`PgDn`, `Home`/`End` | the day before or after, a week, four weeks, the first day or today |
+| `Tab` / `Shift+Tab`, `1` / `2` / `3`, `i` | switch tab (`i`: Insights) |
+| on Insights, the days: `↑↓`, `←→`, `PgUp`/`PgDn`, `Home`/`End` | a day, a week, four weeks, the first day or today; `↑↓` go round through Needs a look |
 | on Insights: `f` / `Shift+F` | next / previous filter |
+| on Insights, Needs a look: `↑↓`, then `Space`, `t`, `Enter`, `d`, `w` | a stuck task (it opens on the first): done, tomorrow, edit, drop, keep it a week; `Esc` goes back to the days |
 | `?` / `F1` | the shortcuts list (again closes it) |
 | `↑↓` / `jk`, `Home`/`End`, `g`/`G` | move (`↑↓` wrap around at the ends) |
 | `w` | switch to the widget |

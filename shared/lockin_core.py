@@ -780,6 +780,7 @@ class History:
 
     LIMIT = 5
     KINDS = {"tasks": Task, "routines": Routine}
+    SETTINGS = ("kept",)  # settings that undo puts back too (the others are choices, not changes to undo)
 
     def __init__(self, store: Store):
         self.store = store
@@ -791,7 +792,9 @@ class History:
         self.redos.clear()
 
     def _snapshot(self) -> dict:
-        return {(kind, x.id): snap(x) for kind in self.KINDS for x in getattr(self.store, kind)}
+        out = {(kind, x.id): snap(x) for kind in self.KINDS for x in getattr(self.store, kind)}
+        out.update({("settings", key): {"value": self.store.settings.get(key)} for key in self.SETTINGS})
+        return out
 
     def do(self, label: str, action) -> None:
         """Run action() (which edits the store) and remember what it changed."""
@@ -837,6 +840,13 @@ class History:
         applied = False
         with self.store.editing("undo"):
             for kind, id_, old, new in items:
+                if kind == "settings":
+                    if new["value"] is None:
+                        self.store.settings.pop(id_, None)
+                    else:
+                        self.store.settings[id_] = new["value"]
+                    applied = True
+                    continue
                 things = getattr(self.store, kind)
                 found = next((x for x in things if x.id == id_), None)
                 if old is None and found is None:    # bring it back

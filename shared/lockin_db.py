@@ -831,6 +831,27 @@ class HistoryLog:
                " AND length(done_at) > 10")
         return [(r[0], r[1], r[2][11:16]) for r in self.connect().execute(sql, (since,))]
 
+    def date_moves(self, task_ids: list[str]) -> dict[str, int]:
+        """How many times each task's date was changed to a later one. Undoing a move takes it back off (and
+        redoing it puts it back on), so only the moves that stood are counted."""
+        if not task_ids:
+            return {}
+        marks = ",".join("?" * len(task_ids))
+        sql = (f"SELECT entity_id, changes, source FROM events WHERE entity = 'task' AND action = 'edited'"
+               f" AND entity_id IN ({marks}) AND changes LIKE '%\"date\"%' ORDER BY id")
+        moves: dict[str, int] = {}
+        for tid, changes, source in self.connect().execute(sql, task_ids):
+            change = self._json(changes)
+            pair = change.get("date") if isinstance(change, dict) else None
+            if not (isinstance(pair, list) and len(pair) == 2 and pair[0] and pair[1]) or pair[0] == pair[1]:
+                continue
+            later = str(pair[1]) > str(pair[0])
+            if later:
+                moves[tid] = moves.get(tid, 0) + 1
+            elif source == "undo":  # a move undone
+                moves[tid] = max(0, moves.get(tid, 0) - 1)
+        return moves
+
     def task(self, tid: str) -> dict | None:
         """The task's fields, on the board or not. None if it doesn't exist or was deleted."""
         r = self.connect().execute("SELECT * FROM tasks WHERE id = ? AND deleted_at IS NULL", (tid,)).fetchone()

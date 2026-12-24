@@ -33,19 +33,21 @@ class Insights(E2E):
         b.keys("3", pause=0.4)
         self.assertIn("Show   All   Routines   Tasks", b.screen())
         self.assertTrue(self.day_line(b).startswith("Today · 0 of 2 so far · open: "), b.screen())
-        b.keys("k")
-        self.assertEqual(self.day_line(b), "Yesterday · 2 of 2 done")
-        b.keys("k")
-        self.assertEqual(self.day_line(b), "Tue 15 Dec · 0 of 2 done · not done: Gym, Write report")
-        b.keys("k")
-        self.assertEqual(self.day_line(b), "Mon 14 Dec · 1 of 2 done · not done: Write report")
-        b.keys("k")
-        self.assertEqual(self.day_line(b), "Sun 13 Dec · before LockIN's records")
-        b.keys("End")
+        b.keys("Down")                            # today is the bottom of this week's column: round to Monday
+        self.assertTrue(self.day_line(b).startswith("Mon 14 Dec"))
+        b.keys("Up")                              # and from Monday round to the bottom (nothing is stuck)
         self.assertTrue(self.day_line(b).startswith("Today"))
-        b.keys("[")
+        b.keys("Up")
+        self.assertEqual(self.day_line(b), "Yesterday · 2 of 2 done")
+        b.keys("Up")
+        self.assertEqual(self.day_line(b), "Tue 15 Dec · 0 of 2 done · not done: Gym, Write report")
+        b.keys("Up")
+        self.assertEqual(self.day_line(b), "Mon 14 Dec · 1 of 2 done · not done: Write report")
+        b.keys("Left")                            # a week back
+        self.assertEqual(self.day_line(b), "Mon 7 Dec · before LockIN's records")
+        b.keys("End", "Left")
         self.assertTrue(self.day_line(b).startswith("Thu 10 Dec"))
-        b.keys("]", "]")  # never past today
+        b.keys("Right", "Right")                  # never past today
         self.assertTrue(self.day_line(b).startswith("Today"))
         screen = b.screen()
         self.assertIn("Streak     1 day · longest 1", screen)  # Tuesday broke it
@@ -54,10 +56,10 @@ class Insights(E2E):
 
     def test_filters(self):
         b = self.open(cols=120, rows=30)
-        b.keys("3", "k", pause=0.3)
+        b.keys("3", "Up", pause=0.3)
         b.keys("f")
         self.assertEqual(self.day_line(b), "Yesterday · 1 of 1 done")  # Routines
-        b.keys("f", "k")
+        b.keys("f", "Up")
         self.assertEqual(self.day_line(b), "Tue 15 Dec · 0 of 1 done · not done: Write report")  # Tasks
         b.keys("f")
         self.assertIn("⟳ Gym  1/1", b.screen())
@@ -70,10 +72,12 @@ class Insights(E2E):
 
     def test_tabs_go_round_through_insights(self):
         b = self.open()
-        b.keys("Left", pause=0.3)
+        b.keys("BTab", pause=0.3)
         self.assertIn("Show", b.screen())          # Today ← Insights
-        b.keys("Right", pause=0.3)
+        b.keys("Tab", pause=0.3)
         self.assertIn("Call mom", b.screen())      # Insights → Today
+        b.keys("Right", "Left", pause=0.3)         # ←→ don't switch tabs
+        self.assertIn("Call mom", b.screen())
         b.keys("i", pause=0.3)
         self.assertIn("Show", b.screen())
         b.keys("h", pause=0.3)
@@ -107,7 +111,7 @@ class Insights(E2E):
         b.keys("3", pause=0.3)
         self.assertTrue(self.day_line(b).startswith("Today · 0 of 2"))
         self.home.lockin("done", self.home.number("Call mom"))  # another process
-        b.keys("j", pause=1.2)
+        b.keys("End", pause=1.2)
         self.assertTrue(self.day_line(b).startswith("Today · 1 of 2"), b.screen())
 
     def test_midnight_with_insights_open(self):
@@ -117,7 +121,7 @@ class Insights(E2E):
         b.keys("j", pause=0.6)
         b.keys("End", pause=0.3)
         self.assertTrue(self.day_line(b).startswith("Today · 0 of"), b.screen())
-        b.keys("k", pause=0.3)
+        b.keys("Up", pause=0.3)
         self.assertTrue(self.day_line(b).startswith("Yesterday · 0 of 2 done · not done: "), b.screen())
         self.assertHealthy(b)
 
@@ -126,12 +130,12 @@ class Insights(E2E):
         b.keys("3")
         for cols, rows in ((60, 14), (30, 7), (4, 3), (1, 1), (200, 60), (90, 24), (24, 9), (23, 12), (40, 10)):
             b.resize(cols, rows)
-            b.keys("k", "[", "f", "?", "?", pause=0.08)
+            b.keys("Left", "[", "f", "Down", "?", "?", "Escape", pause=0.08)
         self.assertHealthy(b)
         for term in ("vt100", "xterm", None):
             with self.subTest(term=term):
                 o = self.open(term=term)
-                o.keys("3", "k", "f", pause=0.2)
+                o.keys("3", "Left", "f", pause=0.2)
                 self.assertIn("Show", o.screen())
                 self.assertHealthy(o)
 
@@ -147,5 +151,129 @@ class Empty(E2E):
         b.keys("3", pause=0.4)
         self.assertIn("0 done in the past year", b.screen())
         self.assertIn("Streak     0 days · longest 0", b.screen())
-        b.keys("k", "f", "f", "f", "F", "Home", "End", pause=0.1)
+        b.keys("Left", "f", "f", "f", "F", "Home", "End", "Down", "Up", pause=0.1)
+        self.assertIn("Needs a look · nothing right now", b.screen())
+        self.assertHealthy(b)
+
+
+class Stuck(E2E):
+    TODAY = "2026-12-14"
+
+    def setUp(self):
+        super().setUp()
+        self.home.lockin("add", "Plan the trip", "-p", "high")
+        self.home.lockin("add", "Call the bank")
+        self.home.set_day("2026-12-16")
+        self.home.lockin("add", "Fresh one")          # not stuck: added today
+        self.home.set_day("2026-12-18")               # the first two have waited 4 days
+        self.b = self.open(cols=110, rows=34)
+        self.b.keys("3", pause=0.4)
+
+    @staticmethod
+    def needs(b) -> str:
+        """The screen from "Needs a look" down."""
+        lines = b.lines()
+        return "\n".join(lines[next(n for n, ln in enumerate(lines) if "Needs a look" in ln):])
+
+    def dates(self) -> dict:
+        return dict(self.home.sql("SELECT title, date FROM tasks WHERE deleted_at IS NULL"))
+
+    def test_listed_longest_first(self):
+        lines = self.b.lines()
+        head = next(n for n, ln in enumerate(lines) if "Needs a look" in ln)
+        self.assertIn("2 stuck tasks", lines[head])
+        self.assertIn("Plan the trip", lines[head + 1])   # High first, as both waited as long
+        self.assertIn("waiting 4 days", lines[head + 1])
+        self.assertIn("Call the bank", lines[head + 2])
+        self.assertNotIn("Fresh one", "\n".join(lines[head:]))
+
+    def day(self, b) -> str:
+        return next((ln.strip() for ln in b.lines() if " · " in ln and ln.strip().startswith(
+            ("Today ·", "Yesterday ·", "Mon ", "Tue ", "Wed ", "Thu ", "Fri "))), "")
+
+    def test_opens_on_the_first_stuck_task_and_goes_round(self):
+        b = self.b
+        self.assertIn("Plan the trip", b.selected())
+        self.assertIn("t tomorrow", b.screen())
+        b.keys("Down")
+        self.assertIn("Call the bank", b.selected())
+        b.keys("Down")                               # off the last: round to the top of the days, Monday
+        self.assertEqual(b.selected(), "")
+        self.assertIn("↑↓ day", b.screen())
+        self.assertTrue(self.day(b).startswith("Mon 14 Dec"), self.day(b))
+        b.keys("Up")                                 # off Monday, the top: round to the last stuck task
+        self.assertIn("Call the bank", b.selected())
+        b.keys("Up", "Up")                           # off the first: up to the days, on the day picked
+        self.assertEqual(b.selected(), "")
+        self.assertTrue(self.day(b).startswith("Mon 14 Dec"))
+        b.keys("Down", "Down", "Down", "Down")       # down the week to Friday, today
+        self.assertTrue(self.day(b).startswith("Today"))
+        b.keys("Down")                               # off the bottom: the first stuck task
+        self.assertIn("Plan the trip", b.selected())
+        b.keys("Escape")
+        self.assertEqual(b.selected(), "")
+        b.keys("Tab", "Tab", "Tab", pause=0.3)       # round the tabs and back: on the first stuck task again
+        self.assertIn("Plan the trip", b.selected())
+
+    def test_a_key_for_the_days_takes_them_back(self):
+        b = self.b
+        b.keys("Left", pause=0.2)
+        self.assertEqual(b.selected(), "")
+        self.assertTrue(any(ln.strip().startswith("Fri 11 Dec") for ln in b.lines()))
+
+    def test_tomorrow_and_undo(self):
+        b = self.b
+        b.keys("t", pause=0.4)
+        self.assertEqual(self.dates()["Plan the trip"], "2026-12-19")
+        self.assertIn("is on tomorrow", b.screen())
+        self.assertIn("1 stuck task", b.screen())
+        b.keys("u", pause=0.4)
+        self.assertEqual(self.dates()["Plan the trip"], "2026-12-14")
+        self.assertIn("2 stuck tasks", b.screen())
+        self.assertIn("Show", b.screen())            # undo stays on Insights
+
+    def test_keep_it_hides_it_for_a_week(self):
+        b = self.b
+        b.keys("w", pause=0.4)
+        self.assertIn("off this list until Fri 25 Dec", b.screen())
+        self.assertIn("1 stuck task", b.screen())
+        self.assertEqual(self.dates()["Plan the trip"], "2026-12-14")  # the task itself is as it was
+        b.keys("u", pause=0.4)
+        self.assertIn("2 stuck tasks", b.screen())
+        b.keys("r", pause=0.4)
+        b.close()
+        self.home.set_day("2026-12-24")
+        again = self.open(cols=110, rows=34)
+        again.keys("3", pause=0.4)
+        self.assertNotIn("Plan the trip", self.needs(again))  # still kept on the 24th
+        again.close()
+        self.home.set_day("2026-12-25")
+        back = self.open(cols=110, rows=34)
+        back.keys("3", pause=0.4)
+        self.assertIn("Plan the trip", self.needs(back))  # and back on the 25th
+
+    def test_done_drop_and_edit(self):
+        b = self.b
+        b.keys("Space", pause=0.4)
+        self.assertIn(("Plan the trip", 1), self.home.board())
+        b.keys("d", pause=0.4)                       # the next one is picked now
+        self.assertNotIn("Call the bank", self.dates())
+        self.assertIn("Needs a look · nothing right now", b.screen())
+        b.keys("u", "u", pause=0.4)
+        self.assertIn("Call the bank", self.dates())
+        b.keys("Down", "Down", "e", pause=0.4)
+        self.assertIn("Reminder", b.screen())       # the form, with the task in it
+        self.assertIn("Call the bank", b.screen())
+        b.keys("Escape", pause=0.3)
+        self.assertIn("Show", b.screen())
+        self.assertHealthy(b)
+
+    def test_a_short_window_scrolls_to_the_list(self):
+        b = self.b
+        b.resize(80, 24)
+        b.keys("Up", "Down", pause=0.3)              # up to the days and back
+        self.assertIn("Plan the trip", b.selected())
+        b.keys("Down", pause=0.3)
+        self.assertIn("Call the bank", b.selected())
+        self.assertIn("Show", b.screen())            # the squares stay on screen
         self.assertHealthy(b)

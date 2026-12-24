@@ -28,7 +28,8 @@ for p in (HERE, HERE.parent / "shared"):
 from lockin_core import PRIORITIES, DayEntry, DayRecord, Routine, Store, Task  # noqa: E402
 from lockin_core import History as UndoHistory  # noqa: E402
 from lockin_dates import day_name, upcoming_heading  # noqa: E402
-from lockin_insights import WEEKS, Insights, day_text, month_marks, trend_text, visible_weeks  # noqa: E402
+from lockin_insights import (WEEKS, Insights, day_text, keep_for_now, month_marks, trend_text,  # noqa: E402
+                             visible_weeks)
 from lockin_db import Damaged, NewerVersion, StorageError  # noqa: E402
 from lockin_sheets import Confirm, DoneBack, Editor, Popover, Settings, Sheet, Shortcuts  # noqa: E402
 from lockin_system import (IS_WIN, Reminder, SingleInstance, WheelHook, Widget, dpi_aware, style_window,  # noqa: E402
@@ -40,7 +41,7 @@ from lockin_widgets import THEMES, Art, Fonts, Segmented, clip, draw_switch, mix
 
 @dataclass
 class Row:
-    kind: str                # task, later, entry, routine | head, note, stats, empty | filters, heat, facts
+    kind: str                # task, later, entry, routine, stuck | head, note, stats, empty | filters, heat, facts
     item: object = None
     text: str = ""
     right: str = ""
@@ -54,7 +55,7 @@ class Row:
 
     @property
     def selectable(self) -> bool:
-        return self.kind in ("task", "later", "entry", "routine")
+        return self.kind in ("task", "later", "entry", "routine", "stuck")
 
 
 TABS = [("today", "Today"), ("routines", "Routines"), ("insights", "Insights")]
@@ -457,6 +458,9 @@ class App:
             self.render()
             return
         self.flash(f"{'Redid' if redo else 'Undid'} {change.label}")
+        if self.view == "insights":  # what was undone shows in its list there
+            self.render()
+            return
         ids = {id_ for _, id_, *_ in change.items}
         if any(kind == "routines" for kind, *_ in change.items):
             view = "routines"
@@ -493,11 +497,17 @@ class App:
         tabs = [k for k, _ in TABS]
         if v not in tabs and self.view in tabs:
             self.back = self.view
+        opening = v == "insights" and self.view in tabs  # (not coming back from History or Upcoming)
         self.view = v
         self.tabs.set(v)
         self.scroll = self.target = 0
         self.hover = None
+        if opening:  # on the first stuck task if there is one, or else on today
+            self.ins_cursor = self.ins_right = None
+            self.kb = False
         self.render()
+        if opening and self.insights_data().stuck:
+            self.list_first()
 
     def toggle_view(self, v):
         self.set_view(self.back if self.view == v else v)
@@ -616,6 +626,12 @@ class App:
             facts.append(("Past year", f"{f.total} done" + (f" on {f.active_days} day{'s' * (f.active_days != 1)}"
                                                               if f.total else "")))
             rows.append(Row("facts", item=facts))
+            rows.append(Row("head", text="Needs a look",
+                            right=f"{len(ins.stuck)} stuck task{'s' * (len(ins.stuck) != 1)}" if ins.stuck else ""))
+            if not ins.stuck:
+                rows.append(Row("note", text="Nothing right now. Tasks open 3 days past their date, or moved 3 times,"
+                                             " show up here."))
+            rows += [Row("stuck", st) for st in ins.stuck]
         else:
             rs = self.store.sorted_routines()  # pausing one doesn't move it
             if not rs:
@@ -635,8 +651,8 @@ class App:
         """Read once per change, not on every hover."""
         today = today or date.today()
         st = self.store
-        stamp = (st.log.stamp(), today, hash(tuple((t.id, t.title, t.done, t.date) for t in st.tasks)),
-                 hash(tuple((r.id, r.title, r.time, r.priority) for r in st.routines)))
+        stamp = (st.log.stamp(), today, hash(tuple((t.id, t.title, t.done, t.date, t.priority) for t in st.tasks)),
+                 hash(tuple((r.id, r.title, r.time, r.priority) for r in st.routines)), str(st.settings.get("kept")))
         if not self._ins or self._ins[0] != stamp:
             self._ins = (stamp, Insights(st, today))
         return self._ins[1]
@@ -665,6 +681,24 @@ class App:
         y = y1 - self.cv.canvasy(0) + self.cv.winfo_y() + px(4)
         items = [(("✓  " if k == self.ins_key else "     ") + label, lambda k=k: self.ins_filter(k), None) for k, label in fs]
         self.popover = Popover(self, x0 + self.cv.winfo_x(), y, items)
+
+    def list_first(self, n=0):
+        """A stuck task picked (the first, unless told): when Insights opens, and off the top or bottom of the days."""
+        self.kb, self.sel["insights"] = True, n
+        self.render_list()
+        self.ensure_visible()
+
+    def tomorrow(self, t: Task):
+        day = (date.today() + timedelta(days=1)).isoformat()
+        tid = t.id
+        self.do(f"move “{t.title}” to tomorrow", lambda: self.store.update_task(tid, date=day),
+                f"“{t.title}” is on tomorrow")
+
+    def keep(self, t: Task):
+        """Still on it: off "Needs a look" for a week."""
+        tid, back = t.id, []
+        self.do(f"keep “{t.title}”", lambda: back.append(keep_for_now(self.store, tid)))
+        self.flash(f"Kept “{t.title}”: off this list until {day_name(back[0])}", undo=True)
 
     def heat_colours(self) -> tuple:
         """Nothing due, none done, then the four greens: dimmed with everything else behind a sheet."""
@@ -1245,6 +1279,43 @@ class App:
         d = ins.start + timedelta(weeks=first + col, days=wd)
         return d if ins.start <= d <= ins.today else None
 
+    def draw_stuck(self, row, y, tag, state, zone):
+        """A stuck task: its ring ticks it off; Tomorrow and Keep it on the right; the rest edits it."""
+        st = row.item
+        t: Task = st.task
+        p, f, cv = self.p, ui.f, self.cv
+        x0, x1 = self.mx, self.W - self.mx
+        fill = self.card_fill(state)
+        buttons, bx = {}, x1 - px(12)
+        for key, label in (("keep", "Keep it"), ("tomorrow", "Tomorrow")):
+            w = f.small_b.measure(label) + px(20)
+            buttons[key] = (bx - w, bx)
+            bx -= w + px(6)
+        tx = x0 + px(54)
+        long_wait = st.waiting >= 7
+        why = st.text()
+        lines = [(t.title, f.body, p.text), ([(why[0].upper() + why[1:], p.high if long_wait else p.muted)], f.small, p.muted)]
+        th = self.text_block(tx, y, bx - px(8) - tx, lines, tag)
+        h = max(px(62), th + px(26))
+        cv.move(tag, 0, (h - th) / 2)
+        self.card(y, y + h, state, tag)
+        cy = y + h / 2
+        ring = p.pri(t.priority)
+        prev = mix(ring, fill, .45) if zone == "check" else None
+        cv.create_image(x0 + px(28), cy, image=ui.art.ring(px(24), ring, fill, max(1.5, ui.S * 2), prev), tags=tag)
+        hits = {}
+        for key, (bx0, bx1) in buttons.items():
+            label = "Keep it" if key == "keep" else "Tomorrow"
+            hot = zone == key
+            bh = px(28)
+            if hot:
+                rrect(cv, bx0, cy - bh / 2, bx1, cy + bh / 2, px(8), mix(fill, p.text, .08), fill, tags=tag)
+            cv.create_text((bx0 + bx1) / 2, cy - vc(f.small_b), text=label, font=f.small_b,
+                           fill=p.text if hot else p.muted, tags=tag)
+            hits[key] = (bx0, bx1)
+        row.hit = hits
+        return h
+
     def draw_facts(self, row, y, tag, state, zone):
         p, f, cv = self.p, ui.f, self.cv
         x0, x1 = self.mx, self.W - self.mx
@@ -1299,6 +1370,11 @@ class App:
             return "switch" if x > x1 - px(76) else "body"
         if row.kind == "entry":
             return "body"
+        if row.kind == "stuck":
+            for key, (bx0, bx1) in (row.hit or {}).items():
+                if bx0 <= x < bx1:
+                    return key
+            return "check" if x < x0 + px(56) else "body"
         if row.kind == "filters" and row.hit:
             return next((f"chip:{k}" for k, (hx0, hy0, hx1, hy1) in row.hit["chips"].items()
                          if hx0 <= x < hx1 and hy0 <= y < hy1), None)
@@ -1377,6 +1453,16 @@ class App:
                 self.toggle_routine(row.item)
             elif zone == "body":
                 self.edit(row.item)
+        elif row.kind == "stuck":
+            t = row.item.task
+            if zone == "check":
+                self.toggle(t)
+            elif zone == "tomorrow":
+                self.tomorrow(t)
+            elif zone == "keep":
+                self.keep(t)
+            elif zone == "body":
+                self.edit(t)
         elif row.kind == "filters" and zone:
             if zone == "chip:menu":
                 self.ins_menu(row)
@@ -1426,6 +1512,11 @@ class App:
             items += [(("✓  " if it.priority == k else "     ") + f"{n} priority",
                        lambda k=k: self.set_priority(it, k), None) for k, n in PRIORITIES.items()]
             items.append(("Delete", lambda: self.delete_task(it), p.high))
+        elif row.kind == "stuck":
+            t = it.task
+            items = [("Mark done", lambda: self.toggle(t), None), ("Tomorrow", lambda: self.tomorrow(t), None),
+                     ("Edit…", lambda: self.edit(t), None), ("Keep it a week", lambda: self.keep(t), None),
+                     ("Drop", lambda: self.delete_task(t), p.high)]
         elif row.kind == "routine":
             items = [("Edit…", lambda: self.edit(it), None),
                      ("Resume" if not it.active else "Pause", lambda: self.toggle_routine(it), None),
@@ -1512,24 +1603,65 @@ class App:
                 action()
                 return "break"
             return None
+        cur = self.current()
+        picked = cur.item.task if cur and cur.kind == "stuck" and self.kb and self.view == "insights" else None
+        if picked is not None and not ctrl:  # a stuck task picked: its keys come first (t is tomorrow, w keep it)
+            act = {"t": self.tomorrow, "w": self.keep, " ": self.toggle, "x": self.toggle, "e": self.edit,
+                   "d": self.delete_task}.get(ch) or {"Return": self.edit, "KP_Enter": self.edit,
+                                                       "Delete": self.delete_task}.get(ks)
+            if act:
+                act(picked)
+                self.ensure_visible()
+                return "break"
         if self.view == "insights" and not ctrl:
-            step = {"Up": -1, "Down": 1, "bracketleft": -7, "bracketright": 7, "Prior": -28, "Next": 28}.get(ks)
-            step = step or {"k": -1, "j": 1}.get(ch)
-            if shift and ks in ("Left", "Right"):
-                step = -7 if ks == "Left" else 7
+            # Two areas take the arrows, one at a time. The days: ↑↓ a day (up and down a week's column, as it
+            # looks), ←→ a week. ↑↓ go round one loop: down the column, off its bottom into Needs a look, off the
+            # list's bottom back to the column's top (and the other way with ↑).
+            ins = self.insights_data()
+            up, down = ks == "Up" or ch == "k", ks == "Down" or ch == "j"
+            if self.kb and cur is not None and cur.kind == "stuck" and (up or down):
+                i, n = self.sel["insights"], len(self.selectable())
+                if (up and i == 0) or (down and i == n - 1):
+                    self.kb = False  # off the list: up to the day picked, or round to the top of its week
+                    if down:
+                        d = self.ins_day()
+                        self.ins_cursor = d - timedelta(days=d.weekday())
+                        self.ins_day()
+                    self.render_list()
+                    self.scroll_to(0)
+                else:
+                    self.sel["insights"] = i + (1 if down else -1)
+                    self.render_list()
+                    self.ensure_visible()
+                return "break"
+            if up or down:
+                d = self.ins_day()
+                monday = d - timedelta(days=d.weekday())
+                bottom = min(monday + timedelta(days=6), ins.today)  # Sunday, or today in this week
+                if up and d > monday:
+                    self.ins_move(-1)
+                elif down and d < bottom:
+                    self.ins_move(1)
+                elif ins.stuck:  # off the column: round into the list, at its last or first
+                    self.list_first(len(ins.stuck) - 1 if up else 0)
+                else:  # nothing stuck: round the column itself
+                    self.ins_move(to=bottom if up else monday)
+                return "break"
+            step = {"Left": -7, "Right": 7, "Prior": -28, "Next": 28}.get(ks)
+            if step or ks in ("Home", "End") or ch in ("g", "G", "f", "F"):
+                self.kb = False  # a key for the days: they take it from here
             if step:
                 self.ins_move(step)
                 return "break"
             if ks in ("Home", "End") or ch in ("g", "G"):
-                ins = self.insights_data()
                 self.ins_move(to=ins.start if ks == "Home" or ch == "g" else ins.today)
                 return "break"
             if ch in ("f", "F"):
                 self.ins_filter(step=1 if ch == "f" else -1)
                 return "break"
-        if ks in ("Tab", "ISO_Left_Tab", "Left", "Right"):
+        if ks in ("Tab", "ISO_Left_Tab"):
             keys = [k for k, _ in TABS]
-            back = shift or ks in ("ISO_Left_Tab", "Left")
+            back = shift or ks == "ISO_Left_Tab"
             self.set_view(keys[(keys.index(self.view if self.view in keys else self.back) + (-1 if back else 1)) % len(keys)])
             return "break"
         cur = self.current()
@@ -1551,7 +1683,10 @@ class App:
             "Next": lambda: self.move(8), "Prior": lambda: self.move(-8), "F1": lambda: Shortcuts(self),
         }
         if ks == "Escape":
-            if self.view in ("history", "upcoming"):
+            if self.view == "insights" and self.kb:
+                self.kb = False  # back to the days
+                self.render_list()
+            elif self.view in ("history", "upcoming"):
                 self.set_view(self.back)
             elif self.kb:
                 self.kb = False

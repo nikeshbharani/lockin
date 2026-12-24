@@ -6,13 +6,14 @@ import os
 import subprocess
 import sys
 import time
-from datetime import date
+from datetime import date, timedelta
 
 from lockin_core import DayEntry, DayRecord, History, Routine, Store, Task
 from lockin_dates import day_name, upcoming_heading
 from lockin_db import Damaged, NewerVersion, StorageError
 from lockin_forms import (Colors, DoneBack, Sheet, cp, edit_date, fit, put, routine_form, show_cursor, strike,
                           task_form, validate_routine, validate_task, vlen)
+from lockin_insights import keep_for_now
 from lockin_insights_tab import InsightsTab
 from lockin_timer import reminders_running
 
@@ -76,7 +77,7 @@ class App:
     TABS = ["Today", "Routines", "Insights"]
     INSIGHTS = 2
     TAB_KEYS = {"1": 0, "t": 0, "2": 1, "3": 2, "i": 2}  # straight to a tab
-    TAB_STEPS = {"\t": 1, curses.KEY_RIGHT: 1, curses.KEY_BTAB: -1, curses.KEY_LEFT: -1}  # next/previous, going round
+    TAB_STEPS = {"\t": 1, curses.KEY_BTAB: -1}  # next/previous, going round (←→ are Insights' days)
     MSG_SECONDS = 5  # how long a message covers the key hints in the footer
     IDLE_MS = 30_000  # wake up this often to catch midnight / external edits
 
@@ -205,7 +206,7 @@ class App:
         elif self.msg:
             put(s, H - 1, 1, self.msg, cp(Colors.HIGH) | curses.A_BOLD if self.msg_bad else cp(Colors.OK))
         elif self.tab == self.INSIGHTS:
-            put(s, H - 1, 1, self.insights.hints(W - 2), cp(Colors.DIM))
+            put(s, H - 1, 1, self.insights.hints(W - 2, today), cp(Colors.DIM))
         else:
             put(s, H - 1, 1, self.key_hints(W - 2), cp(Colors.DIM))
         s.noutrefresh()
@@ -586,7 +587,7 @@ class App:
                 self.msg = f"Routine saved: {r.title} · {r.describe()}"
 
     def edit(self, item) -> None:
-        if self.tab == 0:
+        if isinstance(item, Task):  # (from Today, Upcoming, or a stuck task on Insights)
             if item.routine_id:
                 self.msg = "This came from a routine: edits apply to today only. Change the routine in Routines."
             shown = edit_date(item.date)  # once, so the form and the check agree even across midnight
@@ -646,6 +647,8 @@ class App:
             self.msg = f"Can't {'redo' if redo else 'undo'} {change.label}: it was changed elsewhere"
             return
         self.msg = f"{'Redid' if redo else 'Undid'} {change.label}"
+        if self.tab == self.INSIGHTS and self.view == "today":
+            return  # what was undone shows in its list (stuck tasks), or on Today and Routines for a look
         # show what changed: go to its tab and select it if it's there
         self.tab = 1 if any(kind == "routines" for kind, *_ in change.items) else 0
         if self.tab == 1:
@@ -681,16 +684,21 @@ class App:
                 ch not in self.TAB_KEYS and ch not in self.TAB_STEPS and ch not in ("u", "r"):
             (self.history_key if self.view == "history" else self.upcoming_key)(ch)
             return True
-        if ch in self.TAB_KEYS or ch in self.TAB_STEPS:
+        picked = self.insights.selected(date.today()) if self.tab == self.INSIGHTS and self.view == "today" else None
+        if picked is not None and ch in self.STUCK_KEYS:  # (before the tab keys: t is tomorrow here, not Today)
+            self.stuck_key(ch, picked.task)
+        elif ch in self.TAB_KEYS or ch in self.TAB_STEPS:
             # From History/Upcoming, Tab and ←→ switch from the tab it was opened from (Esc goes back to that one)
             here = self.back_tab if self.view != "today" else self.tab
             self.tab = self.TAB_KEYS[ch] if ch in self.TAB_KEYS else wrap(here + self.TAB_STEPS[ch], len(self.TABS))
             self.view, self.back_tab = "today", 0
+            if self.tab == self.INSIGHTS:
+                self.insights.opened(date.today())
         elif self.tab == self.INSIGHTS and self.insights.key_press(ch, date.today()):
             pass
-        elif self.tab == self.INSIGHTS and ch in ("s", "e", "d", " ", "x", "p", "\n", "\r",
-                                                    curses.KEY_ENTER, curses.KEY_DC) + DoneBack.BACK:
-            self.msg = "Insights only shows how it went: add and change tasks on Today and Routines"
+        elif self.tab == self.INSIGHTS and ch in self.STUCK_KEYS + ("s", "p") + DoneBack.BACK:
+            self.msg = ("↓ picks a task under Needs a look" if self.insights.items(date.today()) else
+                        "Insights only shows how it went: add and change tasks on Today and Routines")
         elif ch in Arrows.KEYS:
             self.sel[self.tab] = self.arrows.step(ch, self.sel[self.tab], len(items))
         elif ch in ("j", "k"):
@@ -750,6 +758,27 @@ class App:
             self.do(f"priority of “{cur.title}”",
                     lambda: self.store.update_task(cur.id, priority=cur.priority % 3 + 1))
         return True
+
+    STUCK_KEYS = (" ", "x", "t", "e", "\n", "\r", curses.KEY_ENTER, "d", curses.KEY_DC, "w")
+
+    def stuck_key(self, ch, t: Task) -> None:
+        """A stuck task picked on Insights: done, tomorrow, edit, drop, or keep it (off the list for a week)."""
+        if ch in (" ", "x"):
+            self.do(f"tick “{t.title}”", lambda: self.store.toggle(t.id))
+            self.msg = f"Done: “{t.title}”  (u to undo)"
+        elif ch == "t":
+            tomorrow = (date.today() + timedelta(days=1)).isoformat()
+            self.do(f"move “{t.title}” to tomorrow", lambda: self.store.update_task(t.id, date=tomorrow))
+            self.msg = f"“{t.title}” is on tomorrow  (u to undo)"
+        elif ch in ("e", "\n", "\r", curses.KEY_ENTER):
+            self.edit(t)
+        elif ch in ("d", curses.KEY_DC):
+            self.do(f"delete “{t.title}”", lambda: self.store.delete_task(t.id))
+            self.msg = f"Dropped “{t.title}”  (u to undo)"
+        elif ch == "w":
+            back = []
+            self.do(f"keep “{t.title}”", lambda: back.append(keep_for_now(self.store, t.id)))
+            self.msg = f"Kept “{t.title}”: off this list until {day_name(back[0])}  (u to undo)"
 
     def delete_routine(self, r: Routine) -> None:
         self.do(f"delete routine “{r.title}”", lambda: self.store.delete_routine(r.id))

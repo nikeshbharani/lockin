@@ -5,8 +5,9 @@ import unittest
 from datetime import date, timedelta
 from pathlib import Path
 
-from lockin_core import Store
-from lockin_insights import WEEKS, Day, Figures, Insights, day_text, grid_start, trend_text
+from lockin_core import History, Store, Task
+from lockin_insights import (KEEP_DAYS, WEEKS, Day, Figures, Insights, Stuck, day_text, grid_start, keep_for_now,
+                             stuck_tasks, trend_text)
 from tests import close_databases
 
 TODAY = date(2026, 12, 23)  # a Wednesday
@@ -294,3 +295,112 @@ class DayLevels(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StuckTasks(unittest.TestCase):
+    """Uses the real date: the store's own methods do."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.dir.name) / "lockin.db", source="tui")
+        self.today = date.today()
+
+    def tearDown(self):
+        self.store.log.close()
+        close_databases()
+        self.dir.cleanup()
+
+    def day(self, n: int) -> str:
+        return (self.today + timedelta(days=n)).isoformat()
+
+    def names(self, today=None):
+        return [s.task.title for s in stuck_tasks(self.store, today or self.today)]
+
+    def test_open_three_days_after_its_date(self):
+        st = self.store
+        for title, n in (("two days", -2), ("three days", -3), ("ten days", -10), ("today", 0)):
+            st.add_task(title, date=self.day(n))
+        done = st.add_task("done long ago", date=self.day(-9))
+        st.toggle(done.id)
+        st.add_routine("Gym")
+        st.tasks.append(Task("routine copy", date=self.day(-5), routine_id=st.routines[0].id))
+        self.assertEqual(self.names(), ["ten days", "three days"])
+        s = stuck_tasks(st, self.today)[0]
+        self.assertEqual((s.waiting, s.moved, s.text()), (10, 0, "waiting 10 days"))
+
+    def test_moved_again_and_again(self):
+        st = self.store
+        t = st.add_task("Call the bank", date=self.day(1))
+        for n in (2, 3):  # moved later twice: not yet
+            st.update_task(t.id, date=self.day(n))
+        st.update_task(t.id, date=self.day(1))  # earlier: doesn't count
+        st.update_task(t.id, title="Call the bank about the card")  # not a move
+        self.assertEqual(self.names(), [])
+        st.update_task(t.id, date=self.day(5))
+        self.assertEqual(self.names(), ["Call the bank about the card"])
+        self.assertEqual(stuck_tasks(st, self.today)[0].text(), "moved 3 times")
+
+    def test_waiting_and_moved_says_both(self):
+        st = self.store
+        t = st.add_task("Plan the trip", date=self.day(-1))
+        st.update_task(t.id, date=self.day(-1 + 0))  # same date: no move
+        st.update_task(t.id, date=self.day(0))
+        self.assertEqual(Stuck(st.tasks[0], 12, 1).text(), "waiting 12 days · moved 1 time")
+        self.assertEqual(Stuck(st.tasks[0], 2, 4).text(), "moved 4 times")
+
+    def test_longest_stuck_first_then_priority(self):
+        st = self.store
+        st.add_task("low", date=self.day(-5), priority=3)
+        st.add_task("high", date=self.day(-5), priority=1)
+        st.add_task("older", date=self.day(-8), priority=3)
+        self.assertEqual(self.names(), ["older", "high", "low"])
+
+    def test_keep_it_for_a_week(self):
+        st = self.store
+        t = st.add_task("Plan the trip", date=self.day(-4))
+        back = keep_for_now(st, t.id, self.today)
+        self.assertEqual(back, self.today + timedelta(days=KEEP_DAYS))
+        self.assertEqual(self.names(), [])
+        self.assertEqual(self.names(self.today + timedelta(days=KEEP_DAYS - 1)), [])
+        self.assertEqual(self.names(self.today + timedelta(days=KEEP_DAYS)), ["Plan the trip"])
+        self.assertEqual(Store(st.path).settings["kept"], {t.id: back.isoformat()})  # saved
+
+    def test_keep_forgets_finished_and_past_ones(self):
+        st = self.store
+        a = st.add_task("a", date=self.day(-4))
+        b = st.add_task("b", date=self.day(-4))
+        keep_for_now(st, a.id, self.today)
+        st.toggle(a.id)
+        st.settings["kept"]["old"] = self.day(-1)
+        st.save()
+        keep_for_now(st, b.id, self.today)
+        self.assertEqual(list(st.settings["kept"]), [b.id])
+
+    def test_keep_can_be_undone(self):
+        st = self.store
+        t = st.add_task("Plan the trip", date=self.day(-4))
+        undo = History(st)
+        undo.do("keep", lambda: keep_for_now(st, t.id, self.today))
+        self.assertEqual(self.names(), [])
+        undo.undo()
+        self.assertEqual(self.names(), ["Plan the trip"])
+        undo.redo()
+        self.assertEqual(self.names(), [])
+
+    def test_a_hand_edited_setting_is_ignored(self):
+        st = self.store
+        st.add_task("x", date=self.day(-4))
+        for bad in ("nonsense", ["x"], {"x": 5}):
+            st.settings["kept"] = bad
+            self.assertEqual(self.names(), ["x"])
+
+    def test_an_undone_move_does_not_count(self):
+        st = self.store
+        t = st.add_task("Call the bank", date=self.day(1))
+        undo = History(st)
+        for n in (2, 3, 4):
+            undo.do("move", lambda n=n: st.update_task(t.id, date=self.day(n)))
+        undo.undo()                     # 3 moves, one undone: 2
+        self.assertEqual(self.names(), [])
+        undo.redo()                     # and redone: 3
+        self.assertEqual(self.names(), ["Call the bank"])
