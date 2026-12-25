@@ -13,6 +13,7 @@ from lockin_dates import day_name, upcoming_heading
 from lockin_db import Damaged, NewerVersion, StorageError
 from lockin_forms import (Colors, DoneBack, Sheet, cp, edit_date, fit, put, routine_form, show_cursor, strike,
                           task_form, validate_routine, validate_task, vlen)
+from lockin_goals_tab import GoalsTab, done_text
 from lockin_insights import Health, keep_for_now
 from lockin_insights_tab import InsightsTab
 from lockin_timer import reminders_running
@@ -74,9 +75,9 @@ class Arrows:
 
 
 class App:
-    TABS = ["Today", "Routines", "Insights"]
-    INSIGHTS = 2
-    TAB_KEYS = {"1": 0, "t": 0, "2": 1, "3": 2, "i": 2}  # straight to a tab
+    TABS = ["Today", "Routines", "Goals", "Insights"]
+    GOALS, INSIGHTS = 2, 3
+    TAB_KEYS = {"1": 0, "t": 0, "2": 1, "3": 2, "4": 3, "i": 3}  # straight to a tab
     TAB_STEPS = {"\t": 1, curses.KEY_BTAB: -1}  # next/previous, going round (←→ are Insights' days)
     MSG_SECONDS = 5  # how long a message covers the key hints in the footer
     IDLE_MS = 30_000  # wake up this often to catch midnight / external edits
@@ -85,8 +86,10 @@ class App:
         self.scr, self.store = scr, store
         self.arrows = Arrows(scr)
         self.tab = 0
-        self.sel = [0, 0, 0]
+        self.sel = [0, 0, 0, 0]
         self.insights = InsightsTab(store)
+        self.goals = GoalsTab(self)
+        self.names: dict[str, str] = {}  # goal step id -> its goal's name, as of the last draw
         self.msg = ""
         self.confirm: tuple[str, callable] | None = None
         self.history = History(store)
@@ -132,8 +135,8 @@ class App:
     def items(self):
         if self.tab == 0:
             return self.store.today_tasks()
-        if self.tab == self.INSIGHTS:
-            return []  # the squares aren't a list
+        if self.tab in (self.GOALS, self.INSIGHTS):
+            return []  # they keep their own
         return self.store.sorted_routines()
 
     # ---- drawing ----
@@ -175,6 +178,9 @@ class App:
         elif self.tab == 0 and self.view == "upcoming":
             info = fitting("Upcoming · scheduled for later", "Upcoming")
             put(s, 2, W - len(info) - 2, info, cp(Colors.ACCENT) | curses.A_BOLD)
+        elif self.tab == self.GOALS:
+            info = fitting(self.goals.info())
+            put(s, 2, W - len(info) - 2, info, cp(Colors.DIM))
         elif self.tab == self.INSIGHTS:
             info = fitting("The past year", "Year")
             put(s, 2, W - len(info) - 2, info, cp(Colors.DIM))
@@ -184,6 +190,7 @@ class App:
             put(s, 2, W - len(info) - 2, info, cp(Colors.DIM))
         put(s, 3, 1, "─" * (W - 2), cp(Colors.DIM))
         items = self.items()
+        self.names = self.store.goal_names()
         top, bottom = 4, H - 2
         sel = self.sel[self.tab] = max(0, min(self.sel[self.tab], len(items) - 1))
         self.shown = items[sel].id if items else None  # (the next key is for this one, even after midnight)
@@ -193,6 +200,8 @@ class App:
             self.draw_upcoming(top, bottom, W, today)
         elif self.tab == 0:
             self.draw_today(items, sel, top, bottom, W, today)
+        elif self.tab == self.GOALS:
+            self.goals.draw(s, top, bottom, W, today)
         elif self.tab == self.INSIGHTS:
             self.insights.draw(s, top, bottom, W, today)
         else:
@@ -205,6 +214,8 @@ class App:
             put(s, H - 1, 1, self.confirm[0] + "  (y/n)", cp(Colors.HIGH) | curses.A_BOLD)
         elif self.msg:
             put(s, H - 1, 1, self.msg, cp(Colors.HIGH) | curses.A_BOLD if self.msg_bad else cp(Colors.OK))
+        elif self.tab == self.GOALS:
+            put(s, H - 1, 1, self.goals.hints(W - 2), cp(Colors.DIM))
         elif self.tab == self.INSIGHTS:
             put(s, H - 1, 1, self.insights.hints(W - 2, today), cp(Colors.DIM))
         else:
@@ -217,11 +228,11 @@ class App:
         "today": ["a add", "␣ done", "Bksp done earlier", "e edit", "d delete", "u/r undo/redo", "s sort", "h history",
                   "l upcoming", "Tab routines", "? keys", "q quit"],
         "routines": ["a add", "e edit", "␣ on/off", "d delete", "u/r undo/redo", "s sort", "h history", "l upcoming",
-                     "Tab insights", "? keys", "q quit"],
+                     "Tab goals", "? keys", "q quit"],
         "history": ["↑↓ scroll", "␣ reopen · mark done", "u/r undo/redo", "h/Esc back", "? keys", "q quit"],
         "upcoming": ["↑↓ move", "a add", "e edit", "d delete", "u/r undo/redo", "l/Esc back", "? keys", "q quit"],
     }
-    DROP = ["↑↓ move", "↑↓ scroll", "e edit", "s sort", "Tab routines", "Tab insights", "Bksp done earlier", "u/r undo/redo",
+    DROP = ["↑↓ move", "↑↓ scroll", "e edit", "s sort", "Tab routines", "Tab goals", "Bksp done earlier", "u/r undo/redo",
             "l upcoming", "h history", "a add", "d delete"]
 
     def key_hints(self, width: int) -> str:
@@ -321,13 +332,25 @@ class App:
         put(self.scr, y, 8, PRI_SHORT[t.priority], (sel_pair if selected else cp(PRI_COLOR[t.priority])) | curses.A_BOLD)
         x_time = W - 2 - 5 - 2  # leave room for the scroll arrows
         x_remind, x_routine = x_time - 2, x_time - 4
-        put(self.scr, y, 12, fit(t.title, max(4, x_routine - 1 - 12)), sel_pair)
+        self.put_title(y, 12, x_routine - 1, fit(t.title, max(4, x_routine - 1 - 12)), sel_pair, t.goal_id, quiet, x_routine)
         if t.time:
             put(self.scr, y, x_time, t.time, quiet)
         if t.remind and t.time and not t.done:
             put(self.scr, y, x_remind, "◷", quiet)
         if t.routine_id:
             put(self.scr, y, x_routine, "⟳", quiet)
+
+    def put_title(self, y, x, end, title, attr, goal_id, quiet, x_mark) -> None:
+        """A task's title. A goal's step has the goal's name after it, "◎ Learn Rust", when that fits before column
+        `end`, or else just the ◎ in the column for marks."""
+        put(self.scr, y, x, title, attr)
+        if goal_id:
+            name = self.names.get(goal_id, "")
+            x += vlen(title) + 2  # (a struck title takes no more columns)
+            if name and end - x >= 8:
+                put(self.scr, y, x, fit(f"◎ {name}", end - x), quiet)
+            else:
+                put(self.scr, y, x_mark, "◎", quiet)
 
     def open_view(self, view: str) -> None:
         if self.view == "today":  # (switching between History and Upcoming keeps where you came from)
@@ -395,7 +418,7 @@ class App:
         x_label = x_time - 12
         title_w = max(4, (x_label if not done else x_routine) - 1 - 12)
         title = fit(e.title, title_w)
-        put(self.scr, y, 12, title, sel_pair if done else quiet)
+        self.put_title(y, 12, 12 + title_w, title, sel_pair if done else quiet, e.goal_id, quiet, x_routine)
         if e.time:
             put(self.scr, y, x_time, e.time, quiet)
         if e.routine:
@@ -541,11 +564,12 @@ class App:
         x_remind, x_routine, x_overdue = x_time - 2, x_time - 4, x_time - 12
         title_w = max(4, x_overdue - 1 - 10)
         title = fit(t.title, title_w)
-        if t.done:
-            put(self.scr, y, 10, strike(title), sel_pair | curses.A_DIM if selected else cp(Colors.DIM))
-        else:
-            put(self.scr, y, 10, title, sel_pair)
         quiet = sel_pair if selected else cp(Colors.DIM)
+        if t.done:
+            self.put_title(y, 10, 10 + title_w, strike(title), sel_pair | curses.A_DIM if selected else quiet, t.goal_id, quiet,
+                           x_routine)
+        else:
+            self.put_title(y, 10, 10 + title_w, title, sel_pair, t.goal_id, quiet, x_routine)
         if t.time:
             put(self.scr, y, x_time, t.time, quiet)
         if t.remind and t.time and not t.done:
@@ -568,7 +592,9 @@ class App:
 
     # ---- actions ----
     def add(self) -> None:
-        if self.tab != 1:  # (from Insights too, as in the Windows app: a task)
+        if self.tab == self.GOALS:
+            self.goals.key("a")
+        elif self.tab != 1:  # (from Insights too, as in the Windows app: a task)
             order = self.store.date_order
             res = task_form(None, order=order).run(self.scr, lambda v: validate_task(v, order=order))
             if res:
@@ -623,8 +649,8 @@ class App:
         self.check_day()
         if ch in ("q", "Q"):
             return True
-        if self.tab == self.INSIGHTS and self.view == "today":
-            return True  # (handle() sees to it that the key is for the item that was picked)
+        if self.tab in (self.GOALS, self.INSIGHTS) and self.view == "today":
+            return True  # (they see to it that the key is for the item that was picked)
         ids = [it.id for it in self.items()]
         if not (self.tab == 0 and self.view != "today") and self.shown in ids:
             self.sel[self.tab] = ids.index(self.shown)
@@ -647,6 +673,11 @@ class App:
             self.msg = f"Can't {'redo' if redo else 'undo'} {change.label}: it was changed elsewhere"
             return
         self.msg = f"{'Redid' if redo else 'Undid'} {change.label}"
+        if self.tab == self.GOALS and any(kind == "goals" or (a or b).get("goal_id") for kind, _, a, b in change.items):
+            back = [id_ for kind, id_, a, b in change.items if kind == "goals" and (a if redo else b) is None]
+            if back:  # goals or steps that weren't there before: show the first
+                self.goals.show(back[0])
+            return
         if self.tab == self.INSIGHTS and self.view == "today":
             return  # what was undone shows in its list (stuck tasks), or on Today and Routines for a look
         # show what changed: go to its tab and select it if it's there
@@ -701,6 +732,12 @@ class App:
             self.view, self.back_tab = "today", 0
             if self.tab == self.INSIGHTS:
                 self.insights.opened(date.today())
+        elif ch in ("h", "l"):  # from every tab: History and Upcoming show on the Today tab
+            self.open_view("history" if ch == "h" else "upcoming")
+        elif ch in ("u", "r"):
+            self.undo_redo(redo=ch == "r")
+        elif self.tab == self.GOALS:
+            self.goals.key(ch)
         elif self.tab == self.INSIGHTS and self.insights.key_press(ch, date.today()):
             pass
         elif self.tab == self.INSIGHTS and ch in self.STUCK_KEYS + ("s", "p") + DoneBack.BACK:
@@ -719,14 +756,10 @@ class App:
             self.sel[self.tab] = self.page(items, ch == curses.KEY_NPAGE)
         elif ch in ("a", "n", "+"):
             self.add()
-        elif ch in ("h", "l"):  # from Routines too: History and Upcoming show on the Today tab
-            self.open_view("history" if ch == "h" else "upcoming")
         elif ch == "s":
             (self.store.set_routine_sort if self.tab == 1 else self.store.set_sort)(
                 "time" if self.sort == "priority" else "priority")
             self.msg = f"Sorted by {self.sort}"
-        elif ch in ("u", "r"):
-            self.undo_redo(redo=ch == "r")
         elif cur is None:
             pass
         elif ch in (" ", "x", "\n", "\r", curses.KEY_ENTER):
@@ -742,6 +775,9 @@ class App:
                         if left:  # stay in the open list rather than jumping into Done
                             self.sel[0] = min(self.sel[0], left - 1)
                         self.msg = "All done for today. Locked in. ✓" if left == 0 else f"{left} left"
+                        step = next((g for g in self.store.goals if g.id == cur.goal_id), None)
+                        if step:
+                            self.msg = done_text(self.store, step)
             elif ch in ("\n", "\r", curses.KEY_ENTER):
                 self.edit(cur)
             elif not cur.active and cur.passed():
@@ -756,7 +792,8 @@ class App:
         elif ch in ("d", curses.KEY_DC):
             if self.tab == 0:
                 self.do(f"delete “{cur.title}”", lambda: self.store.delete_task(cur.id))
-                self.msg = f"Deleted “{cur.title}”  (u to undo)"
+                self.msg = f"Deleted “{cur.title}”  (u to undo)" if cur.done or cur.goal_id not in self.names else \
+                    f"“{cur.title}” is off Today until tomorrow: delete it in Goals to drop it  (u to undo)"
             else:
                 self.confirm = (f"Delete routine “{cur.title}” (and its unfinished task today)?",
                                 lambda: self.delete_routine(cur))

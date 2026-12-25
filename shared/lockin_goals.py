@@ -3,8 +3,9 @@
 A goal and its steps are all Goal items, linked by parent_id. A step with smaller steps under it is only a heading:
 the ones at the bottom are what you do, in the order they're listed.
 
-- One step of a goal is on Today at a time, as an ordinary task. The next comes once it's done: the day after it was
-  due, or the same day if it was finished late.
+- One step of a goal is on Today at a time, as an ordinary task. The next is due the day after it was due, and comes
+  once it's done: tomorrow, or if the goal has slipped, at once and still overdue. So finishing one overdue step brings
+  the next one, until the goal has caught up.
 - A step with its own start date waits for that date, however early the one before it was finished.
 - A repeating step comes back on its days until it has been done `times` times. Only then does the next step come. A
   day that was missed stays on Today, overdue, and doesn't count until it's done.
@@ -21,7 +22,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
-from lockin_dates import fmt_day
+from lockin_dates import DAY_NAMES, day_name, fmt_day
 from lockin_db import scheduled_on
 from lockin_values import _hhmm, _iso_date, _named, _new_id, _priority, _stamp, clean_title
 
@@ -60,7 +61,7 @@ class Goal:
     created: str = field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
     # kept by LockIN
     planned_end: str | None = None   # a goal: the day its steps were planned to be finished
-    last_spawned: str | None = None  # a step: the day it last put a task on the board
+    skipped_on: str | None = None    # a step: the day you took it off Today, which it stays off for that day
     completed: str | None = None     # the day it was finished
 
     @classmethod
@@ -71,7 +72,7 @@ class Goal:
         known["priority"] = _priority(known.get("priority") or 2)
         known["time"] = _hhmm(known.get("time"))
         known["remind"] = bool(known.get("remind")) and bool(known["time"])
-        for k in ("start", "deadline", "planned_end", "last_spawned", "completed"):
+        for k in ("start", "deadline", "planned_end", "skipped_on", "completed"):
             known[k] = _near(known.get(k))
         known["position"] = known["position"] if isinstance(known.get("position"), int) else 0
         known["days"] = sorted({x for x in known.get("days") or [] if isinstance(x, int) and 0 <= x <= 6})
@@ -97,8 +98,9 @@ class Progress:
     total: int
     end: date | None          # the day it would be finished, doing a step a day from now (None: no steps, or done)
     behind: int = 0           # days (goals only)
-    overdue: int = 0          # days its step on Today is overdue (goals only)
+    overdue: int = 0          # days its next step is overdue (goals only)
     misses: int = 0           # days past its deadline it would be finished
+    first: date | None = None  # the day its next step is due (goals only)
 
     @property
     def finished(self) -> bool:
@@ -181,9 +183,10 @@ class GoalView:
         return next(iter(self.open.get(step.id, [])), None)
 
     def _fits(self, step: Goal, d: date) -> date:
-        """The first day from d on that the step can have: not before a start date (its own, or one it's under),
-        and for a repeating step, one of its days."""
+        """The first day from d on that the step can be due: not before it was added, nor before a start date (its
+        own, or one it's under), and for a repeating step, one of its days."""
         for g in self.path(step.id):
+            d = max(d, datetime.fromisoformat(g.created).date())
             if g.start:
                 d = max(d, date.fromisoformat(g.start))
         if step.repeat:
@@ -192,33 +195,29 @@ class GoalView:
                     return d + timedelta(days=i)
         return d
 
-    def arrives(self, step: Goal) -> date:
-        """The day the step comes to Today, if it's the current one and isn't there yet."""
+    def due(self, step: Goal) -> date:
+        """The day the goal's current step is due: its task's, or the day after the last one done was due."""
+        t = self.task(step)
+        if t is not None:
+            return date.fromisoformat(t.date)
         goal = self.root[step.id]
-        d = date.fromisoformat(goal.created[:10])
-        for s in self.steps(goal.id):
-            for due, on in self.ticks.get(s.id, []):
-                d = max(d, _day_after(due), on)  # the day after it was due, or the day it was done if that's later
-        if step.last_spawned == self.today.isoformat():
-            d = max(d, _day_after(self.today))   # it was here today and you deleted it: back tomorrow
+        d = max([_day_after(due) for s in self.steps(goal.id) for due, _ in self.ticks.get(s.id, [])], default=date.min)
         return self._fits(step, d)
 
+    def comes(self, step: Goal) -> bool:
+        """Whether the goal's current step belongs on Today: it's due (or overdue), and you haven't taken it off today."""
+        return self.due(step) <= self.today and step.skipped_on != self.today.isoformat()
+
     def ends(self, goal: Goal) -> dict[str, date]:
-        """The day each step, and each one with steps under it, would be finished from now on: what's on Today done
-        today, then a step a day. Finished ones are left out."""
+        """The day each step, and each one with steps under it, would be finished from now on: what's overdue done
+        today, the rest on their days. Finished ones are left out."""
         out: dict[str, date] = {}
-        d = None  # the day the next one can come
+        d = None  # the day the next one is due, at the earliest
         for s in self.steps(goal.id):
             left = s.needed - self.times_done(s)
             for _ in range(left):
-                if d is None:
-                    t = self.task(s)
-                    due = date.fromisoformat(t.date) if t is not None else self.arrives(s)
-                    on = max(due, self.today)
-                    d = max(_day_after(due), on)
-                else:
-                    on = self._fits(s, d)
-                    d = _day_after(on)
+                due = self.due(s) if d is None else self._fits(s, d)
+                on, d = max(due, self.today), _day_after(due)
                 for g in self.path(s.id):
                     out[g.id] = max(out.get(g.id, on), on)
         return out
@@ -230,11 +229,66 @@ class GoalView:
         if p.end and g.deadline:
             p.misses = max(0, (p.end - date.fromisoformat(g.deadline)).days)
         if p.end and not g.parent_id:
-            t = self.task(self.current(g))
-            p.overdue = max(0, (self.today - date.fromisoformat(t.date)).days) if t is not None else 0
+            p.first = self.due(self.current(g))
+            p.overdue = max(0, (self.today - p.first).days)
             late = (p.end - date.fromisoformat(g.planned_end)).days if g.planned_end else 0
             p.behind = max(0, p.overdue, late)
         return p
+
+
+# ---------- words, the same in both apps ----------
+def _day_word(d: date, today: date) -> str:
+    return {0: "today", 1: "tomorrow"}.get((d - today).days) or day_name(d, today)
+
+
+def _days(n: int) -> str:
+    return f"{n} day{'s' * (n != 1)}"
+
+
+def repeat_text(s: Goal) -> str:
+    """'Mon, Wed, Fri'"""
+    return ", ".join(DAY_NAMES[i] for i in s.days) if s.repeat == "days" else \
+        {"daily": "every day", "weekdays": "weekdays", "weekends": "weekends"}[s.repeat]
+
+
+def pace_text(g: Goal, p: Progress, today: date) -> str:
+    """How a goal is doing: '2 days behind · due 31 Jan', '37 days left', 'on track', 'done 14 Dec', 'no steps yet'."""
+    if not p.total:
+        return "no steps yet"
+    if p.finished:
+        return f"done {_day_word(date.fromisoformat(g.completed), today)}" if g.completed else "done"
+    left = (date.fromisoformat(g.deadline) - today).days if g.deadline else None
+    parts = [f"{_days(p.behind)} behind"] if p.behind else []
+    if left is None:
+        return parts[0] if parts else "starts " + _day_word(p.first, today) if p.first and p.first > today and not p.done \
+            else "on track"
+    if p.misses:
+        parts.append(f"{_days(p.misses)} past its deadline" if left < 0 else f"misses its deadline by {_days(p.misses)}")
+    else:
+        parts.append(f"due {_day_word(date.fromisoformat(g.deadline), today)}" if parts or left < 2 else f"{left} days left")
+    return " · ".join(parts)
+
+
+def step_text(v: GoalView, s: Goal) -> str:
+    """What's worth knowing about a step beside its name: 'on Today', 'overdue 2 days', 'tomorrow', '4 of 12 times'..."""
+    parts, kids = [], v.children(s.id)
+    if kids:
+        p = v.progress(s, v.ends(v.root[s.id]))
+        parts.append(f"{p.done} of {p.total}")
+    elif s.repeat:
+        parts.append(f"{repeat_text(s)} · {v.times_done(s)} of {s.needed} times")
+    done = v.is_done(s)
+    if not kids and not done:
+        if v.current(v.root[s.id]) is s:
+            due = v.due(s)
+            parts.append("off Today until tomorrow" if v.task(s) is None and due <= v.today else
+                         "on Today" if due == v.today else f"overdue {_days((v.today - due).days)}" if due < v.today else
+                         f"comes {_day_word(due, v.today)}")
+        elif s.start and s.start > v.today.isoformat():
+            parts.append(f"from {day_name(date.fromisoformat(s.start), v.today)}")
+    if s.deadline and not done:
+        parts.append(f"due {_day_word(date.fromisoformat(s.deadline), v.today)}")
+    return " · ".join(parts)
 
 
 class GoalEdits:
@@ -252,7 +306,7 @@ class GoalEdits:
         v = self.goal_view(today)
         for goal in v.goals:
             s = v.current(goal)
-            if s is not None and v.task(s) is None and v.arrives(s) <= today:
+            if s is not None and v.task(s) is None and v.comes(s):
                 return True
         return any(self._out_of_turn(v)) or any(g.completed != self._completed(v, g) for g in self.goals)
 
@@ -280,22 +334,16 @@ class GoalEdits:
         v = self.goal_view(today)
         for goal in v.goals:
             s = v.current(goal)
-            if s is None or v.task(s) is not None or v.arrives(s) > today:
-                continue
-            s.last_spawned = today.isoformat()
-            self.tasks.append(self._step_task(s, goal, today))
+            if s is not None and v.task(s) is None and v.comes(s):
+                self.tasks.append(self._step_task(s, goal, v.due(s), today))
         for g in self.goals:
             g.completed = self._completed(v, g)
         return True
 
     def _withdraw(self, task_ids: list[str], reason: str) -> None:
-        """Take a step's task off the board (it isn't its turn): it can come back the same day."""
-        gone = {t.id: t.goal_id for t in self.tasks if t.id in task_ids}
-        self._dropped.update(dict.fromkeys(gone, reason))  # recorded with the deletion
-        self.tasks = [t for t in self.tasks if t.id not in gone]
-        for g in self.goals:
-            if g.id in gone.values():
-                g.last_spawned = None
+        """Take steps' tasks off the board: it isn't their turn."""
+        self._dropped.update(dict.fromkeys(task_ids, reason))  # recorded with the deletion
+        self.tasks = [t for t in self.tasks if t.id not in task_ids]
 
     def _edit_goal_task(self, t, kw: dict) -> None:
         """A step's task was edited on the board. Once it's done it's done, so the step is the same thing and follows;
@@ -308,7 +356,7 @@ class GoalEdits:
     def _goal_task_deleted(self, t) -> None:
         for g in self.goals:
             if g.id == t.goal_id and not t.done:
-                g.last_spawned = date.today().isoformat()  # not today, then: it's back tomorrow
+                g.skipped_on = date.today().isoformat()  # not today, then: it's back tomorrow
 
     # ---------- editing goals ----------
     @contextmanager
@@ -412,6 +460,8 @@ class GoalEdits:
             kw = self._checked(kw, step=bool(g.parent_id))
             if kw.get("repeat") and v.children(gid):
                 raise ValueError(f"“{g.title}” has steps under it, so it can't repeat")
+            when = {"start", "repeat", "days"}
+            rescheduled = any(k in when and getattr(g, k) != x for k, x in kw.items())
             for k, x in kw.items():
                 setattr(g, k, x)
             t = v.task(g)
@@ -420,8 +470,8 @@ class GoalEdits:
             for k in kw.keys() & {"title", "priority", "time", "remind", "notes"}:
                 setattr(t, k, kw[k])
                 t.reminded = False
-            if kw.keys() & {"start", "repeat", "days"} and v._fits(g, v.today) > v.today:
-                self._withdraw([t.id], "goal changed")  # it isn't for today any more
+            if rescheduled:  # its task goes, and comes again (at once, if it's due) for its new day
+                self._withdraw([t.id], "goal changed")
 
     def move_goal(self, gid: str, by: int) -> bool:
         """Up (-1) or down (1) among the others under the same parent. False at the end."""

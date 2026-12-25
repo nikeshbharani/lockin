@@ -6,6 +6,8 @@ A simple daily checklist with routines. Open it and you see **today's tasks, in 
 - **Routines**: things that repeat. Set one up once and it lands on your Today board by itself:
   every day, weekdays, weekends, chosen days (e.g. Mon/Wed/Fri) or one specific date, with an optional
   time and reminder.
+- **Goals**: break something big into steps. One step at a time lands on Today, and you see how far you are and
+  whether you're behind. (In the terminal app; coming to Windows.)
 - **Insights**: your year as a grid of green squares, one a day, and the numbers that say how it's going.
 - Dark theme everywhere. Desktop widget on Windows, waybar module on Linux.
 
@@ -32,9 +34,27 @@ An Android version is planned.
 - Editing a routine also updates today's copy if you haven't finished it yet.
 - A task given a later date waits in **Upcoming** and joins the board on its day.
 
+## Goals
+
+A goal has steps, and a step can be broken down into smaller ones, up to four levels deep. The smallest ones are what you
+do, in order; the ones above them are headings.
+
+- **One step at a time.** A goal's current step is on Today as an ordinary task, marked `◎` with the goal's name. Finish it
+  on its day and the next one comes tomorrow. Each goal has its own.
+- **When you slip**, the step stays on Today, overdue, and nothing after it comes. Finishing it brings the next one at once,
+  overdue too, and so on until you've caught up.
+- **A repeating step** ("Run 3 km, Mon/Wed/Fri, 12 times") comes back on its days until you've done it that many times. Only
+  then does the next step come. A missed day doesn't count: it waits, overdue, until it's done.
+- **Not before:** a step (or a heading, or the whole goal) with a date waits for it, however early you are.
+- **Behind** means the current step is overdue, or you've put it off to a later day. Adding or removing steps moves the plan
+  along, so that isn't a slip.
+- **Deadlines** are optional, on a goal or any step. One can't be set before the last day the steps need, and a step that
+  would run past it is refused until you move it.
+- Deleting a goal's task from Today only takes it off for that day: it's back tomorrow. To drop a step, delete it in Goals.
+
 ## Insights
 
-The third tab, in both apps. A year of days as squares, a column a week with Monday on top, like GitHub's:
+The last tab, in both apps. A year of days as squares, a column a week with Monday on top, like GitHub's:
 
 - **The shade is the share of that day's list you got done**, not how many: 3 of 3 is as green as 10 of 10.
   Pale green is up to a third, then up to two thirds, then most, and the brightest is everything. Grey is a day with
@@ -91,14 +111,29 @@ third, ticked and struck through.
 | `l` | upcoming: tasks for later days | the same (`Esc` comes back here) |
 | `s` | switch sort: priority ↔ time | the same (sorted on its own) |
 | `p` | cycle priority | |
-| `Tab` / `Shift+Tab` | switch tab (Today → Routines → Insights, and round) | switch tab |
+| `Tab` / `Shift+Tab`, `1` to `4` | switch tab (Today → Routines → Goals → Insights, and round) | switch tab |
 | `↑↓` / `jk` | move (wraps around at the ends) | the same |
 | mouse wheel, trackpad | scroll (stops at the ends) | the same |
 | `PgUp` / `PgDn` | move a screenful (stops at the ends) | the same |
 | `?` / `F1` | the shortcuts list (again closes it) | the same |
 | `q` | quit | quit |
 
-**Insights** (`3` or `i`, or `Tab`) opens on the list at the bottom if a task is stuck or a routine is weak, or else on
+**Goals** (`3`, or `Tab`) lists your goals with how far each is and its next step, finished ones last. `a` adds one, `Enter`
+opens it, and `e` and `d` edit and delete it. Inside a goal:
+
+| Key | Does |
+|---|---|
+| `Space` | the step on Today is done (on a finished step: not done after all) |
+| `a` | add a step after this one |
+| `b` | break this step down: add a smaller one under it |
+| `e` / `Enter`, `d` | edit; delete (one with steps under it asks first) |
+| `Shift+↑↓`, or `K` / `J` | move it up or down |
+| `←` / `→` | fold or unfold what's under a heading (`←` on a step goes up to its heading) |
+| `u` / `r`, `Esc` | undo / redo, back to the list |
+
+`lockin goals` prints them in the shell.
+
+**Insights** (`4` or `i`, or `Tab`) opens on the list at the bottom if a task is stuck or a routine is weak, or else on
 today. Two areas take the arrow keys, one at a time:
 - **The days:** `↑↓` move a day, up and down the week's column as it looks, and `←→` a week. `PgUp`/`PgDn` move four
   weeks, `Home`/`End` go to the first day and today.
@@ -173,6 +208,7 @@ lockin routine "Long run" --weekends -t 8am
 lockin routine "Gym" --days mon,wed,fri -t 6:30
 lockin routine "Dentist" --on 2026-12-18 -t 14:00
 lockin routines
+lockin goals                                          # how far each goal is, and its next step
 lockin export > history.json                          # everything in the database as JSON (--csv FOLDER for CSV files)
 lockin history                                        # what you finished in the last 30 days
 lockin upcoming                                       # tasks scheduled for later days
@@ -310,5 +346,5 @@ python3 -m unittest tests.e2e_days                           # one file
 `e2e_board` covers adding, ticking, undo, "Done back then" and History. `e2e_forms` covers selecting text, long
 titles, Chinese and Japanese text and tiny windows. `e2e_days` covers midnight and days going by with the board open
 (LockIN is told a different date; see `tests/run_lockin.py`). `e2e_terminals` covers odd terminal types,
-`e2e_insights` the Insights tab, `e2e_scrolling` scrolling against key presses, `e2e_install` the installer and `e2e_random` random keys
+`e2e_goals` the Goals tab, `e2e_insights` the Insights tab, `e2e_scrolling` scrolling against key presses, `e2e_install` the installer and `e2e_random` random keys
 (`LOCKIN_E2E_SEED` replays a run).

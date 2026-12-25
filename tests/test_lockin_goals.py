@@ -16,7 +16,7 @@ import lockin_db
 import lockin_goals
 from lockin_core import History, Store
 from lockin_db import SCHEMA, SCHEMA_VERSION
-from lockin_goals import MAX_LEVELS
+from lockin_goals import MAX_LEVELS, pace_text, step_text
 from tests import close_databases
 
 MON = real_date(2026, 12, 7)
@@ -104,6 +104,28 @@ class OneStepAtATime(Clock):
         self.go(2)
         self.assertEqual(self.today(), ["three"])
 
+    def test_catching_up_brings_one_overdue_step_after_another(self):
+        g, _ = self.goal("one", "two", "three", "four", "five")
+        self.go(3)
+        for title, due, behind in (("one", 0, 3), ("two", 1, 2), ("three", 2, 1), ("four", 3, 0)):
+            self.assertEqual([(t.title, t.date) for t in self.st.today_tasks() if not t.done], [(title, day(due))])
+            self.assertEqual(self.progress(g).behind, behind)
+            self.tick(title)
+        self.assertEqual(self.today(), [])          # caught up: the next is tomorrow's
+        self.go(4)
+        self.assertEqual([(t.title, t.date) for t in self.st.today_tasks() if not t.done], [("five", day(4))])
+
+    def test_catching_up_on_a_repeating_step(self):
+        self.goal({"title": "run", "repeat": "days", "days": [0, 2], "times": 4})
+        self.go(8)                                  # Tuesday of the next week: Mon, Wed, Mon are owed
+        dues = []
+        while self.today():
+            dues.append(next(t.date for t in self.st.tasks if not t.done))
+            self.tick("run")
+        self.assertEqual(dues, [day(0), day(2), day(7)])
+        self.go(9)
+        self.assertEqual(self.today(), ["run"])
+
     def test_one_from_each_goal(self):
         self.goal("one", "two")
         b = self.st.add_goal("Run 10K")
@@ -152,13 +174,13 @@ class OneStepAtATime(Clock):
         self.go(3)
         self.st.mark_done_on(self.st.tasks[0].id, MON + timedelta(days=1))
         self.assertEqual(self.today(), ["two"])
-        self.assertEqual(next(t.date for t in self.st.tasks if t.title == "two"), day(3))  # new today, not overdue
+        self.assertEqual(next(t.date for t in self.st.tasks if t.title == "two"), day(1))  # due then, so overdue
 
     def test_computer_off_for_days(self):
         self.goal("one", "two")
         self.tick("one")
         self.go(5)
-        self.assertEqual([(t.title, t.date) for t in self.st.today_tasks() if not t.done], [("two", day(5))])
+        self.assertEqual([(t.title, t.date) for t in self.st.today_tasks() if not t.done], [("two", day(1))])
 
     def test_deleted_from_today_it_comes_back_tomorrow(self):
         self.goal("one", "two")
@@ -342,6 +364,13 @@ class Editing(Clock):
         self.go(2)
         self.assertEqual(self.today(), ["one"])
 
+    def test_editing_an_overdue_step_keeps_its_day(self):
+        _, (run,) = self.goal({"title": "run", "repeat": "days", "days": [0, 2], "times": 4})
+        self.go(1)
+        tid = self.st.tasks[0].id
+        self.st.update_goal(run.id, title="jog", repeat="days", days=[0, 2], times=5, start=None)
+        self.assertEqual([(t.id, t.title, t.date) for t in self.st.tasks], [(tid, "jog", day(0))])
+
     def test_nonsense_is_refused_and_changes_nothing(self):
         g, (one,) = self.goal("one")
         for kw in ({"title": "  "}, {"repeat": "daily"}, {"repeat": "daily", "times": 0}, {"repeat": "hourly", "times": 2},
@@ -366,7 +395,7 @@ class Pace(Clock):
         self.assertEqual(self.progress(g).behind, 3)
         self.tick("two")
         p = self.progress(g)
-        self.assertEqual((p.behind, p.end.isoformat()), (2, day(4)))  # three is here, two days after its plan
+        self.assertEqual((p.behind, p.end.isoformat()), (2, day(4)))  # three is here, two days overdue
 
     def test_moving_todays_step_to_a_later_day_is_a_slip(self):
         g, _ = self.goal("one", "two")
@@ -418,11 +447,14 @@ class Deadlines(Clock):
     def test_a_slip_is_shown_and_does_not_block_other_edits(self):
         g = self.ten()
         self.st.update_goal(g.id, deadline=day(9))
-        self.go(3)                                          # step 0 not done: three days overdue
-        self.assertEqual(self.progress(g).misses, 2)
-        self.st.update_goal(g.id, title="Learn Rust well", deadline=day(9))
+        self.go(3)                                          # three days overdue, but it can still catch up
+        self.assertEqual((self.progress(g).behind, self.progress(g).misses), (3, 0))
         with self.assertRaises(ValueError):
             self.st.add_step(g.id, "one more")
+        self.go(12)
+        self.assertEqual(self.progress(g).misses, 3)
+        self.st.update_goal(g.id, title="Learn Rust well", deadline=day(9))
+        self.assertEqual(self.st.goal_view().by_id[g.id].title, "Learn Rust well")
 
     def test_a_steps_deadline(self):
         g, (one, two) = self.goal("one", "two", deadline=day(5))
@@ -487,8 +519,8 @@ class Saved(Clock):
         self.assertEqual(st.log.meta(st.log.connect(), "schema_version"), str(SCHEMA_VERSION))
         g = st.add_goal("g")
         st.add_step(g.id, "run", repeat="daily", times=2)
-        cols = lambda path: sorted(c[1:3] for c in sqlite3.connect(path).execute("PRAGMA table_info(goals)"))
-        self.assertEqual(cols(p), cols(self.path))
+        cols = lambda store: sorted(tuple(c)[1:3] for c in store.log.connect().execute("PRAGMA table_info(goals)"))
+        self.assertEqual(cols(st), cols(self.st))
         self.assertEqual(Store(p)._state(), st._state())
 
     @unittest.skipIf(os.name == "nt" or getattr(os, "geteuid", lambda: 1)() == 0, "file permissions")
@@ -532,7 +564,7 @@ class AnyOrder(Clock):
             if mine:
                 self.assertEqual(mine[0].goal_id, s.id)                 # the one whose turn it is
             elif s is not None:
-                self.assertGreater(v.arrives(s), self.now)              # or it isn't its day yet
+                self.assertTrue(v.due(s) > self.now or s.skipped_on == self.now.isoformat())  # or it isn't its day yet
         self.assertEqual({t.goal_id for t in self.st.tasks if t.goal_id and not t.done} - set(v.level), set())
         self.assertLessEqual(max(v.level.values(), default=0), MAX_LEVELS)
         self.assertFalse(self.st._goals_need_work(self.now))            # settled
@@ -578,6 +610,52 @@ class AnyOrder(Clock):
                             pass                                        # refused: check() sees nothing changed
                     self.check()
                 self.assertGreater(n, 20)
+
+
+class Words(Clock):
+    def pace(self, g):
+        v = self.st.goal_view()
+        return pace_text(v.by_id[g.id], v.progress(v.by_id[g.id]), self.now)
+
+    def step(self, s):
+        v = self.st.goal_view()
+        return step_text(v, v.by_id[s.id])
+
+    def test_a_goals_pace(self):
+        g = self.st.add_goal("g")
+        self.assertEqual(self.pace(g), "no steps yet")
+        one = self.st.add_step(g.id, "one", start=day(3))
+        self.assertEqual(self.pace(g), "starts Thu 10 Dec")
+        self.go(3)
+        self.assertEqual(self.pace(g), "on track")
+        self.st.update_goal(g.id, deadline=day(8))
+        self.assertEqual(self.pace(g), "5 days left")
+        self.go(5)
+        self.assertEqual(self.pace(g), "2 days behind · due Tue 15 Dec")
+        self.go(10)
+        self.assertEqual(self.pace(g), "7 days behind · 2 days past its deadline")
+        self.tick("one")
+        self.assertEqual((self.pace(g), self.step(one)), ("done today", ""))
+
+    def test_a_step(self):
+        g = self.st.add_goal("g")
+        h = self.st.add_step(g.id, "h")
+        run = self.st.add_step(h.id, "run", repeat="days", days=[0, 2], times=3)
+        two = self.st.add_step(h.id, "two", start=day(20), deadline=day(25))
+        self.assertEqual([self.step(x) for x in (h, run, two)],
+                         ["0 of 2", "Mon, Wed · 0 of 3 times · on Today", "from Sun 27 Dec · due Fri 1 Jan 2027"])
+        self.tick("run")
+        self.assertEqual(self.step(run), "Mon, Wed · 1 of 3 times · comes Wed 9 Dec")
+        self.go(3)
+        self.assertEqual(self.step(run), "Mon, Wed · 1 of 3 times · overdue 1 day")
+        self.st.delete_task(next(t.id for t in self.st.tasks if not t.done))
+        self.assertEqual(self.step(run), "Mon, Wed · 1 of 3 times · off Today until tomorrow")
+
+    def test_the_goals_name_outlives_it(self):
+        g, (one,) = self.goal("one")
+        sub = self.st.add_step(one.id, "a")
+        self.st.delete_goal(g.id)
+        self.assertEqual(self.st.goal_names()[sub.id], "Learn Rust")
 
 
 if __name__ == "__main__":

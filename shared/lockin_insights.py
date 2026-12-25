@@ -271,9 +271,9 @@ def kept(store, today: date) -> dict[str, str]:
 
 def stuck_tasks(store, today: date | None = None) -> list[Stuck]:
     """The stuck one-off tasks, the longest stuck first. Routine tasks are left out: a routine that keeps being
-    missed shows in the routines' health instead."""
+    missed shows in the routines' health instead. So are goals' steps: the goal shows how far behind it is."""
     today = today or date.today()
-    open_ = [t for t in store.tasks if not t.done and not t.routine_id]
+    open_ = [t for t in store.tasks if not t.done and not t.routine_id and not t.goal_id]
     with store.log.guard("read your history"):
         moves = store.log.date_moves([t.id for t in open_])
     hidden = kept(store, today)

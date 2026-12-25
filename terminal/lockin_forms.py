@@ -6,6 +6,7 @@ import unicodedata
 from datetime import date, timedelta
 
 from lockin_core import REPEAT_LABELS, REPEATS, Routine, Store, Task, clean_title
+from lockin_goals import STEP_REPEATS, Goal
 from lockin_dates import DAY_NAMES, date_example, day_name, days_ago, effect_text, fmt_stamp, parse_time, plan_date
 
 
@@ -479,21 +480,85 @@ def validate_routine(v: dict, routine: Routine | None = None, order: str = "dmy"
 
 
 # The ? sheet: two columns of (heading, [(keys, what they do)]), one under the other when there's no room.
-# Keep it in step with App.handle, history_key, upcoming_key, InsightsTab.key_press and Form.run.
+# Keep it in step with App.handle, history_key, upcoming_key, InsightsTab.key_press, GoalsTab.key and Form.run.
 SHORTCUTS = [
     [("Tasks and routines", [("a", "add"), ("Space", "done · routine on/off"),
                              ("Backspace", "done on an earlier day"), ("Enter  e", "edit"),
                              ("d", "delete"), ("p", "change priority"), ("s", "sort by priority/time"),
                              ("u  r", "undo · redo")]),
      ("Move", [("↑ ↓  j k", "one row"), ("PgUp PgDn", "a screenful"), ("Home End", "first · last (g G)")]),
+     ("Goals", [("Enter  Esc", "open a goal · back"), ("a  b", "add a step · break one down"),
+                ("Space", "done, for the step on Today"), ("← →", "fold · unfold"), ("Shift+↑ ↓", "move it (K J)")]),
      ("Insights", [("↑ ↓", "a day, round through the list"), ("← →", "a week (PgUp PgDn: 4)"),
                    ("Home End", "first day · today"), ("f  F", "next · previous filter"),
                    ("t  w", "stuck: tomorrow · keep")])],
-    [("Go to", [("Tab  Shift+Tab", "next · previous tab"), ("1 2 3", "straight to a tab"), ("h", "History"),
+    [("Go to", [("Tab", "next tab (Shift: back)"), ("1 2 3 4", "straight to a tab"), ("h", "History"),
                 ("l", "Upcoming"), ("Esc", "back to the tab"), ("q", "quit")]),
      ("While typing in a form", [("↑ ↓  Tab", "other fields"), ("Shift+← →", "select text"), ("Ctrl+W", "delete a word"),
                                  ("Ctrl+U", "clear the field"), ("Enter", "save"), ("Esc", "cancel")])],
 ]
+
+
+def _date_field(key: str, label: str, iso: str | None, help: str, order: str, **kw) -> Field:
+    return Field(key, label, "text", edit_date(iso) if iso else "", placeholder="--/--",
+                 help=f"{help}: fri · +10 · {date_example(order)} · empty = none", **kw)
+
+
+def _typed_date(v: dict, key: str, item: Goal | None, order: str) -> str | None:
+    """An optional date field. Left as it was, a date that has passed is kept."""
+    if not v[key].strip():
+        return None
+    now = getattr(item, key) if item else None
+    return plan_date(v[key], current=now, shown=edit_date(now) if now else None, order=order)
+
+
+def goal_form(g: Goal | None, order: str = "dmy") -> Form:
+    return Form("Edit goal" if g else "New goal", [
+        Field("title", "Goal", "text", g.title if g else "", hint="e.g. Learn Rust"),
+        _date_field("deadline", "Deadline", g.deadline if g else None, "Due by", order),
+        _date_field("start", "Start", g.start if g else None, "Nothing comes before", order, beside=True),
+    ], info=[("Added", fmt_stamp(g.created))] if g else None)
+
+
+def validate_goal(v: dict, g: Goal | None = None, order: str = "dmy") -> dict:
+    return dict(title=v["title"], deadline=_typed_date(v, "deadline", g, order), start=_typed_date(v, "start", g, order))
+
+
+STEP_REPEAT_OPTS = [(None, "No, once")] + [(r, REPEAT_LABELS[r]) for r in STEP_REPEATS]
+
+
+def step_form(s: Goal | None, under: str, heading: bool = False, order: str = "dmy") -> Form:
+    """`under`: what it's a step of. `heading`: it has steps under it, so what a task needs isn't asked."""
+    repeats = lambda vals: not heading and STEP_REPEAT_OPTS[vals["repeat"]][0]
+    fields = [
+        Field("title", "Step", "text", s.title if s else "", hint="e.g. Read chapter 1"),
+        Field("repeat", "Repeat", "choice", [r for r, _ in STEP_REPEAT_OPTS].index(s.repeat) if s else 0, STEP_REPEAT_OPTS),
+        Field("days", "Days", "days", list(s.days) if s and s.days else [0, 2, 4], visible=lambda v: repeats(v) == "days"),
+        Field("times", "Times", "text", str(s.times or "") if s else "", placeholder="--",
+              help="How many times to do it before the next step comes", visible=repeats),
+        Field("priority", "Priority", "choice", [p for p, _ in PRI_OPTS].index(s.priority) if s else 1, PRI_OPTS),
+        _date_field("start", "Not before", s.start if s else None, "Waits for this day", order),
+        _date_field("deadline", "Deadline", s.deadline if s else None, "Due by", order, beside=True),
+        Field("time", "Time", "text", (s.time or "") if s else "", placeholder="--:--",
+              help="Time: 7 · 7:30 · 0730 · 19:00 · 6pm (empty = any time)"),
+        Field("remind", "Reminder", "toggle", s.remind if s else False),
+    ]
+    if heading:
+        fields = [f for f in fields if f.key in ("title", "start", "deadline")]
+    else:
+        next(f for f in fields if f.key == "remind").visible = lambda v: bool(v["time"].strip())
+    return Form("Edit step" if s else f"New step in {fit(under, 30)}", fields)
+
+
+def validate_step(v: dict, s: Goal | None = None, order: str = "dmy") -> dict:
+    out = dict(title=v["title"], start=_typed_date(v, "start", s, order), deadline=_typed_date(v, "deadline", s, order))
+    if "repeat" not in v:
+        return out
+    repeat, tm = STEP_REPEAT_OPTS[v["repeat"]][0], parse_time(v["time"])
+    times = v["times"].strip()
+    return {**out, "repeat": repeat, "days": list(v["days"]) if repeat == "days" else [],
+            "times": (int(times) if times.isascii() and times.isdigit() else 0) if repeat else None,
+            "priority": PRI_OPTS[v["priority"]][0], "time": tm, "remind": bool(v["remind"] and tm)}
 
 
 class Sheet:

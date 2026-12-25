@@ -33,6 +33,7 @@ for p in (HERE, HERE.parent / "shared"):
 from lockin_board import PRI_SHORT, day_count, day_label, history_summary, open_board  # noqa: E402
 from lockin_core import Store  # noqa: E402
 from lockin_dates import ORDER_NAMES, date_example, detect_date_order, parse_time, plan_date, upcoming_heading  # noqa: E402
+from lockin_goals import pace_text, step_text  # noqa: E402
 from lockin_db import Damaged, NewerVersion, StorageError  # noqa: E402
 from lockin_timer import (UNIT_DIR, install_timer, notify, notify_trouble, remove_timer,  # noqa: E402
                           reminders_running)
@@ -50,6 +51,7 @@ def print_today(store: Store) -> None:
     if not tasks:
         print(c("2", "  Nothing on today."))
     pc = {1: "1;31", 2: "1;33", 3: "1;36"}
+    names = store.goal_names()
     for i, t in enumerate(tasks, 1):
         box = c("32", "[✓]") if t.done else "[ ]"
         extra = []
@@ -57,6 +59,8 @@ def print_today(store: Store) -> None:
             extra.append(t.time)
         if t.routine_id:
             extra.append("⟳")
+        if t.goal_id:
+            extra.append(f"◎ {names.get(t.goal_id, '')}".rstrip())
         if t.date < today.isoformat() and not t.done:
             extra.append(c("31", "overdue"))
         title = c("2", t.title) if t.done else t.title
@@ -88,11 +92,13 @@ def print_upcoming(store: Store) -> None:
     if not days:
         print(c("2", "  Nothing scheduled. Add one with: lockin add \"Title\" -d tomorrow"))
     pc = {1: "1;31", 2: "1;33", 3: "1;36"}
+    names = store.goal_names()
     for iso, tasks in days:
         name, how = upcoming_heading(iso, today)
         print("\n" + c("1;35", name) + (c("2", f"  {how}") if how else ""))
         for t in tasks:
-            extra = " ".join(x for x in (t.time, "◷" if t.remind and t.time else None, "⟳" if t.routine_id else None) if x)
+            extra = " ".join(x for x in (t.time, "◷" if t.remind and t.time else None, "⟳" if t.routine_id else None,
+                                     f"◎ {names.get(t.goal_id, '')}" if t.goal_id else None) if x)
             box = c("32", "[✓]") if t.done else "[ ]"
             print(f"  {box} {c(pc[t.priority], PRI_SHORT[t.priority])} {t.title}  {c('2', extra)}".rstrip())
 
@@ -106,17 +112,31 @@ def print_history(store: Store) -> None:
     if not any(r.entries for r in days):
         print(c("2", "  Nothing here yet: finished tasks will show up by day."))
     pc = {1: "1;31", 2: "1;33", 3: "1;36"}
+    names = store.goal_names()
     for rec in days:
         if not rec.entries and not rec.today:
             continue
         print("\n" + c("1;35", day_label(rec.day, today)) + c("2", f"  {day_count(rec)}"))
         for e in rec.entries:
-            extra = " ".join(x for x in (e.time, "⟳" if e.routine else None) if x)
+            extra = " ".join(x for x in (e.time, "⟳" if e.routine else None,
+                                         f"◎ {names.get(e.goal_id, '')}" if e.goal_id else None) if x)
             if e.outcome == "done":
                 print(f"  {c('32', '[✓]')} {c(pc[e.priority], PRI_SHORT[e.priority])} {e.title}  {c('2', extra)}")
             else:
                 mark, label = ("[✗]", "missed") if e.outcome == "missed" else ("[→]", "carried")
                 print(c("2", f"  {mark} {PRI_SHORT[e.priority]} {e.title}  {label}  {extra}".rstrip()))
+
+
+def print_goals(store: Store) -> None:
+    v = store.goal_view()
+    if not v.goals:
+        print("No goals yet. Add one on the Goals tab: lockin, then 3")
+    for g in v.goals:
+        p = v.progress(g)
+        print(f"◎ {g.title}  " + " · ".join(x for x in (f"{p.done} of {p.total}" if p.total else "", pace_text(g, p, v.today)) if x))
+        s = v.current(g)
+        if s:
+            print(f"    Next: {s.title}  ({step_text(v, s)})")
 
 
 def waybar(store: Store) -> None:
@@ -166,6 +186,7 @@ def main(argv=None) -> None:
     do = sub.add_parser("date-order", help="how typed dates like 5/12 are read: auto (your region), dmy, mdy or ymd")
     do.add_argument("order", nargs="?", choices=["auto", "dmy", "mdy", "ymd"])
     sub.add_parser("routines", help="list routines")
+    sub.add_parser("goals", help="list goals: how far each is, and its next step")
     r = sub.add_parser("routine", help="add a routine")
     r.add_argument("title", nargs="+")
     g = r.add_mutually_exclusive_group()
@@ -239,6 +260,9 @@ def run_command(args) -> None:
         elif args.cmd == "upcoming":
             store.refresh_day()
             print_upcoming(store)
+        elif args.cmd == "goals":
+            store.refresh_day()
+            print_goals(store)
         elif args.cmd == "routines":
             if not store.routines:
                 print("No routines yet. Example: lockin routine \"One LeetCode problem\" --daily -t 7:00")

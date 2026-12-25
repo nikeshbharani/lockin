@@ -32,7 +32,7 @@ class Insights(E2E):
 
     def test_the_tab_and_its_days(self):
         b = self.open(cols=120, rows=30)
-        b.keys("3", pause=0.4)
+        b.keys("4", pause=0.4)
         self.assertIn("Show   All   Routines   Tasks", b.screen())
         self.assertTrue(self.day_line(b).startswith("Today · 0 of 2 so far · open: "), b.screen())
         b.keys("Down")                            # today is the bottom of this week's column: into the list
@@ -65,7 +65,7 @@ class Insights(E2E):
 
     def test_the_picked_day_keeps_its_colour(self):
         b = self.open(cols=120, rows=30)
-        b.keys("3", "Up", pause=0.3)
+        b.keys("4", "Up", pause=0.3)
         self.assertEqual(self.under_cursor(b), ("141", "77"))   # Wed, all done: bright green, in purple brackets
         b.keys("Up", pause=0.2)
         self.assertEqual(self.under_cursor(b), ("141", "239"))  # Tue, nothing done: grey
@@ -80,7 +80,7 @@ class Insights(E2E):
 
     def test_filters(self):
         b = self.open(cols=120, rows=30)
-        b.keys("3", "Up", pause=0.3)
+        b.keys("4", "Up", pause=0.3)
         b.keys("f")
         self.assertEqual(self.day_line(b), "Yesterday · 1 of 1 done")  # Routines
         b.keys("f", "Up")
@@ -112,7 +112,7 @@ class Insights(E2E):
     def test_it_changes_nothing(self):
         b = self.open()
         before = self.home.board()
-        b.keys("3", "Space", "d", "e", "p", "s", "BSpace", "Enter", pause=0.2)
+        b.keys("4", "Space", "d", "e", "p", "s", "BSpace", "Enter", pause=0.2)
         self.assertIn("Move down to the list to pick something", b.screen())
         self.assertEqual(self.home.board(), before)
         self.assertNotIn("What do you need to do?", b.screen())  # no form opened
@@ -126,13 +126,13 @@ class Insights(E2E):
 
     def test_it_follows_what_you_do(self):
         b = self.open(cols=120, rows=30)
-        b.keys("3", pause=0.3)
+        b.keys("4", pause=0.3)
         self.assertTrue(self.day_line(b).startswith("Today · 0 of 2"))
-        b.keys("1", "Space", "3", pause=0.3)       # tick a task on Today, come back
+        b.keys("1", "Space", "4", pause=0.3)       # tick a task on Today, come back
         self.assertTrue(self.day_line(b).startswith("Today · 1 of 2"))
         b.keys("u", pause=0.3)                     # undo from Insights: shows Today, ticked no more
         self.assertIn("Undid", b.screen())
-        b.keys("3", pause=0.3)
+        b.keys("4", pause=0.3)
         self.assertTrue(self.day_line(b).startswith("Today · 0 of 2"))
         self.home.lockin("done", self.home.number("Call mom"))  # another process
         b.keys("End", pause=1.2)
@@ -140,7 +140,7 @@ class Insights(E2E):
 
     def test_midnight_with_insights_open(self):
         b = self.open(cols=120, rows=30)
-        b.keys("3", pause=0.3)
+        b.keys("4", pause=0.3)
         self.home.set_day(day_after("2026-12-17"))
         b.keys("j", pause=0.6)
         b.keys("End", pause=0.3)
@@ -151,7 +151,7 @@ class Insights(E2E):
 
     def test_any_window_size_and_terminal(self):
         b = self.open()
-        b.keys("3")
+        b.keys("4")
         for cols, rows in ((60, 14), (30, 7), (4, 3), (1, 1), (200, 60), (90, 24), (24, 9), (23, 12), (40, 10)):
             b.resize(cols, rows)
             b.keys("Left", "[", "f", "Down", "?", "?", "Escape", pause=0.08)
@@ -159,13 +159,13 @@ class Insights(E2E):
         for term in ("vt100", "xterm", None):
             with self.subTest(term=term):
                 o = self.open(term=term)
-                o.keys("3", "Left", "f", pause=0.2)
+                o.keys("4", "Left", "f", pause=0.2)
                 self.assertIn("Show", o.screen())
                 self.assertHealthy(o)
 
     def test_the_shortcuts_list_has_it(self):
         b = self.open(cols=120, rows=40)
-        b.keys("3", "?", pause=0.3)
+        b.keys("4", "?", pause=0.3)
         self.assertIn("next · previous filter", b.screen())
 
 
@@ -174,7 +174,7 @@ class Empty(E2E):
 
     def test_a_new_board(self):
         b = self.open()
-        b.keys("3", pause=0.4)
+        b.keys("4", pause=0.4)
         self.assertIn("0 done in the past year", b.screen())
         self.assertIn("Streak     0 days · longest 0", b.screen())
         b.keys("Space", pause=0.2)
@@ -198,7 +198,7 @@ class Stuck(E2E):
         self.home.lockin("add", "Fresh one")          # not stuck: added today
         self.home.set_day("2026-12-18")               # the first two have waited 4 days
         self.b = self.open(cols=110, rows=34)
-        self.b.keys("3", pause=0.4)
+        self.b.keys("4", pause=0.4)
 
     @staticmethod
     def needs(b) -> str:
@@ -243,7 +243,7 @@ class Stuck(E2E):
         self.assertIn("Plan the trip", b.selected())
         b.keys("Escape")
         self.assertEqual(b.selected(), "")
-        b.keys("Tab", "Tab", "Tab", pause=0.3)       # round the tabs and back: on the first stuck task again
+        b.keys("Tab", "Tab", "Tab", "Tab", pause=0.3)       # round the tabs and back: on the first stuck task again
         self.assertIn("Plan the trip", b.selected())
 
     def test_a_key_for_the_days_takes_them_back(self):
@@ -275,12 +275,12 @@ class Stuck(E2E):
         b.close()
         self.home.set_day("2026-12-24")
         again = self.open(cols=110, rows=34)
-        again.keys("3", pause=0.4)
+        again.keys("4", pause=0.4)
         self.assertNotIn("Plan the trip", self.needs(again))  # still kept on the 24th
         again.close()
         self.home.set_day("2026-12-25")
         back = self.open(cols=110, rows=34)
-        back.keys("3", pause=0.4)
+        back.keys("4", pause=0.4)
         self.assertIn("Plan the trip", self.needs(back))  # and back on the 25th
 
     def test_done_drop_and_edit(self):
@@ -314,7 +314,7 @@ class Stuck(E2E):
         self.b.close()
         self.home.set_day("2026-12-24")
         b = self.open(cols=110, rows=34)
-        b.keys("3", pause=0.4)
+        b.keys("4", pause=0.4)
         self.assertIn("Call the bank", b.selected())
         self.home.set_day("2026-12-25")
         b.keys("d", pause=0.5)
@@ -339,7 +339,7 @@ class Health(E2E):
             h.set_day(day)
         h.lockin("routine", "Stretch", "--daily")   # today, the 17th: too new to say
         self.b = self.open(cols=110, rows=36)
-        self.b.keys("3", pause=0.4)
+        self.b.keys("4", pause=0.4)
 
     def routines(self) -> dict:
         return dict(self.home.sql("SELECT title, active FROM routines WHERE deleted_at IS NULL"))
@@ -399,7 +399,7 @@ class Health(E2E):
         self.home.lockin("add", "Plan the trip")
         self.home.set_day("2026-12-17")
         b = self.open(cols=80, rows=24)
-        b.keys("3", pause=0.4)
+        b.keys("4", pause=0.4)
         for want in ("Plan the trip", "Read 20 pages", "Gym", "Stretch", "", ):
             self.assertIn(want, b.selected()) if want else self.assertEqual(b.selected(), "")
             b.keys("Down")
@@ -408,6 +408,6 @@ class Health(E2E):
         self.assertHealthy(b)
 
     def test_all_well_opens_on_today(self):
-        self.b.keys("Space", "1", "3", pause=0.4)   # the weak one paused: only good and new ones left
+        self.b.keys("Space", "1", "4", pause=0.4)   # the weak one paused: only good and new ones left
         self.assertEqual(self.b.selected(), "")
         self.assertIn("↑↓ day", self.b.screen())

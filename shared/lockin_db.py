@@ -106,7 +106,7 @@ CREATE TABLE IF NOT EXISTS goals (
     repeat       TEXT,
     times        INTEGER,
     planned_end  TEXT,
-    last_spawned TEXT
+    skipped_on   TEXT
 );
 CREATE INDEX IF NOT EXISTS goals_parent ON goals(parent_id);
 
@@ -130,14 +130,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS task_days_untasked ON task_days(day, routine_i
 # What each version added, for files made before it: {version: [(table, column, type), ...]}
 ADDED = {3: [("goals", "priority", "INTEGER"), ("goals", "time", "TEXT"), ("goals", "remind", "INTEGER"),
              ("goals", "start", "TEXT"), ("goals", "repeat", "TEXT"), ("goals", "times", "INTEGER"),
-             ("goals", "planned_end", "TEXT"), ("goals", "last_spawned", "TEXT")]}
+             ("goals", "planned_end", "TEXT"), ("goals", "skipped_on", "TEXT")]}
 
 TABLES = ["meta", "events", "tasks", "routines", "settings", "goals", "task_days"]
 
 # fields that are bookkeeping rather than something the user changed
 TASK_QUIET = {"id", "created", "done", "done_on", "reminded"}
 ROUTINE_QUIET = {"id", "created", "active", "last_spawned"}
-GOAL_QUIET = {"id", "created", "position", "planned_end", "last_spawned", "completed"}
+GOAL_QUIET = {"id", "created", "position", "planned_end", "skipped_on", "completed"}
 SETTINGS_QUIET = {"widget_pos"}  # where the Windows widget was dragged to: not a choice worth recording
 # tasks leaving the board that aren't deletions (kept in tasks.off_board): missed (recorded when the day closed),
 # replaced by today's copy before recording began, tidied 30 days after being done
@@ -227,7 +227,7 @@ def goal_state(r) -> dict:
         rule = None
     rule = rule if isinstance(rule, dict) else {}
     out = {k: g.get(k) for k in ("id", "title", "notes", "parent_id", "position", "deadline", "priority", "time",
-                                 "remind", "start", "times", "planned_end", "last_spawned")}
+                                 "remind", "start", "times", "planned_end", "skipped_on")}
     return {**out, "repeat": rule.get("repeat"), "days": rule.get("days") or [],
             "created": (g["created_at"] or "")[:19] or None, "completed": (g["completed_at"] or "")[:10] or None}
 
@@ -614,7 +614,7 @@ class HistoryLog:
                 "position": g.get("position"), "deadline": g.get("deadline"), "completed_at": g.get("completed"),
                 "priority": g.get("priority"), "time": g.get("time"), "remind": int(bool(g.get("remind"))),
                 "start": g.get("start"), "repeat": repeat_rule(g) if g.get("repeat") else None, "times": g.get("times"),
-                "planned_end": g.get("planned_end"), "last_spawned": g.get("last_spawned")}
+                "planned_end": g.get("planned_end"), "skipped_on": g.get("skipped_on")}
         db.execute(f"INSERT INTO goals(id, created_at, {', '.join(cols)}) VALUES(?,?{',?' * len(cols)})"
                    f" ON CONFLICT(id) DO UPDATE SET {', '.join(f'{c} = excluded.{c}' for c in cols)}",
                    (g["id"], local_iso(g.get("created")) or now_iso(), *cols.values()))
@@ -944,6 +944,10 @@ class HistoryLog:
         """The task's fields, on the board or not. None if it doesn't exist or was deleted."""
         r = self.connect().execute("SELECT * FROM tasks WHERE id = ? AND deleted_at IS NULL", (tid,)).fetchone()
         return task_state(r) if r else None
+
+    def goal_rows(self) -> dict[str, tuple]:
+        """{id: (title, parent_id)} of every goal and step ever made."""
+        return {r[0]: (r[1], r[2]) for r in self.connect().execute("SELECT id, title, parent_id FROM goals")}
 
     def recording_since(self) -> str | None:
         return self.meta(self.connect(), "recording_since")

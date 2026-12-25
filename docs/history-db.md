@@ -190,7 +190,7 @@ of `shared/lockin_goals.py`.
 | `repeat` | `{"repeat": "days", "days": [0, 2, 4]}` | A repeating step's days, as in `routines` (`daily`, `weekdays`, `weekends`, `days`). Empty: done once. |
 | `times` | `12` | How many times a repeating step has to be done before the next step comes. |
 | `planned_end` | `2027-01-28` | On a goal: the day its steps were planned to be finished. Moves when steps are changed, not when a day slips, so the difference is how far behind it is. |
-| `last_spawned` | `2026-12-12` | The last day the step put a task on the board, so one you delete from Today stays gone that day. |
+| `skipped_on` | `2026-12-12` | The day you deleted the step's task from Today. It stays off that day and is back the next. |
 
 Example: Learn Rust (`g1`, no parent) → Basics (`g2`, parent `g1`) → Read chapter 3 (`g3`, parent `g2`, position 3).
 

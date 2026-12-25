@@ -413,10 +413,10 @@ class Store(GoalEdits):
                     tx.execute("RELEASE closing")
 
     @staticmethod
-    def _step_task(step: Goal, goal: Goal, today: date) -> Task:
+    def _step_task(step: Goal, goal: Goal, due: date, today: date) -> Task:
         """The task a goal's step puts on Today. Like a routine's, it counts as added at the start of the day."""
         created = max(f"{today.isoformat()}T00:00:00", goal.created)
-        return Task(title=step.title, date=today.isoformat(), priority=step.priority, time=step.time,
+        return Task(title=step.title, date=due.isoformat(), priority=step.priority, time=step.time,
                     remind=step.remind and bool(step.time), notes=step.notes, goal_id=step.id, created=created)
 
     def _start_day(self, today: date) -> bool:
@@ -589,6 +589,19 @@ class Store(GoalEdits):
         for t in self.upcoming_tasks(today):
             days.setdefault(t.date, []).append(t)
         return list(days.items())
+
+    def goal_names(self) -> dict[str, str]:
+        """{step id: its goal's title}, deleted ones too: a task or a line of History may still be of one."""
+        with self.log.guard("read your goals"):
+            rows = self.log.goal_rows()
+        names = {}
+        for gid in rows:
+            top, seen = gid, set()
+            while rows[top][1] in rows and top not in seen:
+                seen.add(top)
+                top = rows[top][1]
+            names[gid] = clean_title(str(rows[top][0] or "")) or "Untitled"
+        return names
 
     # ---------- edits ----------
     def add_task(self, title: str, **kw) -> Task:
