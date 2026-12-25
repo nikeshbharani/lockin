@@ -7,7 +7,7 @@ A simple daily checklist with routines. Open it and you see **today's tasks, in 
   every day, weekdays, weekends, chosen days (e.g. Mon/Wed/Fri) or one specific date, with an optional
   time and reminder.
 - **Goals**: break something big into steps. One step at a time lands on Today, and you see how far you are and
-  whether you're behind. (In the terminal app; coming to Windows.)
+  whether you're behind.
 - **Insights**: your year as a grid of green squares, one a day, and the numbers that say how it's going.
 - Dark theme everywhere. Desktop widget on Windows, waybar module on Linux.
 
@@ -248,7 +248,9 @@ Data: `~/.local/share/lockin/lockin.db` (set `LOCKIN_HOME` to use another folder
 - The top shows the day and date, how many tasks are to go today, your streak and a progress bar.
   Finished tasks fold away under **Done · N** (click it to show them). A task's ring colour is its
   priority; only High is also written out, and Overdue in red.
-- Three tabs: **Today**, **Routines** and **Insights** (see [Insights](#insights)). On Insights, hover over a
+- Four tabs: **Today**, **Routines**, **Goals** (see [Goals](#goals)) and **Insights** (see [Insights](#insights)).
+  On Goals, click a goal to open it. In there, the ring marks the step on Today done, a click on the rest edits a step,
+  and right-click breaks one down, adds one after it, moves or deletes it. On Insights, hover over a
   square to see that day, click one to pick it, and use the buttons above for the filters (the last one lists your
   routines). A narrow window shows the latest weeks that fit; `‹` and `›` move through the year. Under
   **Needs a look**, a stuck task's ring marks it done, **Tomorrow** and **Keep it** do what they say, a click on the
@@ -288,7 +290,9 @@ Data: `~/.local/share/lockin/lockin.db` (set `LOCKIN_HOME` to use another folder
 | `Ctrl+Z`, `Ctrl+Y` / `Ctrl+Shift+Z` | undo / redo (last 5 changes) |
 | `u` / `h` | Upcoming / History (again or `Esc` goes back) |
 | `r` | Routines (again goes back to Today) |
-| `Tab` / `Shift+Tab`, `1` / `2` / `3`, `i` | switch tab (`i`: Insights) |
+| `Tab` / `Shift+Tab`, `1` to `4`, `i` | switch tab (`i`: Insights) |
+| on Goals: `Enter`, `Esc` | open a goal, back to the list |
+| on Goals: `Space`, `a`, `b`, `Shift+↑↓` or `K`/`J`, `←→`, `e`, `d` | the step on Today is done, add a step after this one, break it down, move it, fold, edit, delete |
 | on Insights, the days: `↑↓`, `←→`, `PgUp`/`PgDn`, `Home`/`End` | a day, a week, four weeks, the first day or today; `↑↓` go round through Needs a look |
 | on Insights: `f` / `Shift+F` | next / previous filter |
 | on Insights, Needs a look: `↑↓`, then `Space`, `t`, `Enter`, `d`, `w` | a stuck task: done, tomorrow, edit, drop, keep it a week; `Esc` goes back to the days |
@@ -348,3 +352,7 @@ titles, Chinese and Japanese text and tiny windows. `e2e_days` covers midnight a
 (LockIN is told a different date; see `tests/run_lockin.py`). `e2e_terminals` covers odd terminal types,
 `e2e_goals` the Goals tab, `e2e_insights` the Insights tab, `e2e_scrolling` scrolling against key presses, `e2e_install` the installer and `e2e_random` random keys
 (`LOCKIN_E2E_SEED` replays a run).
+
+`e2e_windows_goals` drives the real Windows app, its window never shown, and has both apps open on the same data. It
+also runs on Linux, with a Python that has Tk and a display (it's skipped otherwise). How it looks still needs a real
+Windows PC.

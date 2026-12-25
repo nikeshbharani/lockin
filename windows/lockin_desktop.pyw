@@ -28,10 +28,12 @@ for p in (HERE, HERE.parent / "shared"):
 from lockin_core import PRIORITIES, DayEntry, DayRecord, Routine, Store, Task  # noqa: E402
 from lockin_core import History as UndoHistory  # noqa: E402
 from lockin_dates import day_name, upcoming_heading  # noqa: E402
+from lockin_goals import (Goal, GoalView, cannot_break, cannot_tick, done_text, last_tick, pace_text,  # noqa: E402
+                          step_text)
 from lockin_insights import (HEALTH_DAYS, WEEKS, Insights, change_stamp, day_text, keep_for_now, month_marks, trend_text,  # noqa: E402
                              visible_weeks)
 from lockin_db import Damaged, NewerVersion, StorageError  # noqa: E402
-from lockin_sheets import Confirm, DoneBack, Editor, Popover, Settings, Sheet, Shortcuts  # noqa: E402
+from lockin_sheets import Confirm, DoneBack, Editor, GoalEditor, Popover, Settings, Sheet, Shortcuts  # noqa: E402
 from lockin_system import (IS_WIN, Reminder, SingleInstance, WheelHook, Widget, dpi_aware, style_window,  # noqa: E402
                            system_dark)
 from lockin_widgets import THEMES, Art, Fonts, Segmented, clip, draw_switch, mix, px, rrect, ui, vc  # noqa: E402
@@ -41,7 +43,7 @@ from lockin_widgets import THEMES, Art, Fonts, Segmented, clip, draw_switch, mix
 
 @dataclass
 class Row:
-    kind: str                # task, later, entry, routine, stuck, health | head, note, stats, empty | filters, heat, facts
+    kind: str                # task, later, entry, routine, stuck, health, goal, step | goalhead, head, note, stats, empty | filters, heat, facts
     item: object = None
     text: str = ""
     right: str = ""
@@ -52,13 +54,14 @@ class Row:
     y1: int = 0
     hit: tuple = ()          # (x0, y0, x1, y1) of a button drawn in the row
     day: object = None       # entry: the day it's listed under
+    view: object = None      # goal, step: the GoalView it was made from
 
     @property
     def selectable(self) -> bool:
-        return self.kind in ("task", "later", "entry", "routine", "stuck", "health")
+        return self.kind in ("task", "later", "entry", "routine", "stuck", "health", "goal", "step")
 
 
-TABS = [("today", "Today"), ("routines", "Routines"), ("insights", "Insights")]
+TABS = [("today", "Today"), ("routines", "Routines"), ("goals", "Goals"), ("insights", "Insights")]
 # Insights' squares, GitHub's greens: pale to deep on a light background, deep to bright on a dark one
 HEAT = {True: ("#0e4429", "#006d32", "#26a641", "#39d353"), False: ("#9be9a8", "#40c463", "#30a14e", "#216e39")}
 # Upcoming and History open from their buttons in the header, not from tabs
@@ -131,6 +134,9 @@ class App:
         self.view, self.back = "today", "today"
         self.sel = {v: 0 for v, _ in VIEWS}
         self.kb = False                 # the selection shows once the keyboard is used
+        self.goal_in: str | None = None  # Goals: the goal that's open (None: the list)
+        self.goal_folded: set[str] = set()
+        self.names: dict[str, str] = {}  # goal step id -> its goal's name
         self.ins_key = "all"            # Insights: the filter (all, routines, tasks, routine:<id>)
         self.ins_cursor: date | None = None  # the day picked (None: today)
         self.ins_right: int | None = None    # the week shown furthest right (None: this week)
@@ -355,15 +361,19 @@ class App:
         self.check_day()
         self.undo.do(f"{'tick' if just else 'untick'} “{title}”", lambda: self.store.toggle(tid))
         left = sum(1 for x in self.store.today_tasks() if not x.done)
+        step = next((g for g in self.store.goals if g.id == t.goal_id), None)
         if just:
-            self.flash("All done for today. Locked in. ✓" if left == 0 else f"Done · {left} to go", True)
+            self.flash(done_text(self.store, step) if step else
+                       "All done for today. Locked in. ✓" if left == 0 else f"Done · {left} to go", True)
         else:
             self.flash(f"Reopened “{title}”", True)
         self.render()
 
     def delete_task(self, t: Task):
         tid = t.id
-        self.do(f"delete “{t.title}”", lambda: self.store.delete_task(tid), f"Deleted “{t.title}”")
+        step = not t.done and any(g.id == t.goal_id for g in self.store.goals)
+        self.do(f"delete “{t.title}”", lambda: self.store.delete_task(tid),
+                f"“{t.title}” is off Today until tomorrow" if step else f"Deleted “{t.title}”")
 
     def cycle_priority(self, t: Task):
         tid, new = t.id, t.priority % 3 + 1
@@ -458,6 +468,10 @@ class App:
             self.render()
             return
         self.flash(f"{'Redid' if redo else 'Undid'} {change.label}")
+        if self.view == "goals" and any(kind == "goals" or (a or b).get("goal_id") for kind, _, a, b in change.items):
+            back = [id_ for kind, id_, a, b in change.items if kind == "goals" and (a if redo else b) is None]
+            self.show_goal(back[0]) if back else self.render()  # (one that wasn't there before: show it)
+            return
         if self.view == "insights":  # what was undone shows in its list there
             self.render()
             return
@@ -482,6 +496,8 @@ class App:
     def add(self):
         if self.view == "routines":
             Editor(self, "routine")
+        elif self.view == "goals":
+            self.add_goal()
         else:
             Editor(self, "task", prefill_date="tomorrow" if self.view == "upcoming" else "")
 
@@ -604,6 +620,8 @@ class App:
                 any_entries = any_entries or bool(rec.entries)
             if not any_entries:
                 rows.append(Row("note", text="Finished tasks show up here, by day."))
+        elif self.view == "goals":
+            return self.goal_rows(self.store.goal_view(today))
         elif self.view == "insights":
             ins = self.insights_data(today)
             fs = ins.filters()
@@ -644,6 +662,187 @@ class App:
             rows.append(Row("note", text="Each adds a task to Today on its days"))
             rows += [Row("routine", r) for r in rs]
         return rows
+
+    # ── Goals (the rules are in shared/lockin_goals.py) ──
+    def goal_rows(self, v: GoalView) -> list[Row]:
+        if self.goal_in not in v.by_id:
+            self.goal_in = None  # it was deleted
+        if self.goal_in is None:
+            if not v.goals:
+                return [Row("empty", text="No goals yet", sub="Break something big into steps.\nOne at a time lands on Today.",
+                            right="+  New goal")]
+            rows = []
+            for title, some in (("In progress", [g for g in v.goals if not v.is_done(g)]),
+                                ("Finished", [g for g in v.goals if v.is_done(g)])):
+                if some:
+                    rows += [Row("head", text=f"{title}  ·  {len(some)}")] + [Row("goal", g, view=v) for g in some]
+            return rows
+        rows, hidden = [Row("goalhead", v.by_id[self.goal_in], view=v)], set()
+        steps = v.under(self.goal_in)[1:]
+        if not steps:
+            rows.append(Row("empty", text="No steps yet", sub="The first one goes on Today.", right="+  New step"))
+        for s in steps:
+            if s.parent_id in hidden or s.parent_id in self.goal_folded:
+                hidden.add(s.id)
+            else:
+                rows.append(Row("step", s, view=v))
+        return rows
+
+    def pick(self, gid: str) -> None:
+        """Select a goal or step that's shown."""
+        self.render()
+        for n, i in enumerate(self.selectable()):
+            if self.rows[i].item.id == gid:
+                self.sel["goals"] = n
+                self.render_list()
+                self.ensure_visible()
+
+    def show_goal(self, gid: str) -> None:
+        """Open the goal a step is in, on that step (or the list, on a goal)."""
+        path = self.store.goal_view().path(gid)
+        if path:
+            self.goal_in = path[0].id if len(path) > 1 else None
+            self.goal_folded -= {g.id for g in path[:-1]}
+        self.pick(gid)
+
+    def open_goal(self, g: Goal) -> None:
+        """Into a goal, on the step whose turn it is."""
+        v = self.store.goal_view()
+        self.goal_in, self.sel["goals"] = g.id, 0
+        self.scroll = self.target = 0
+        s = v.current(g) if g.id in v.by_id else None
+        self.show_goal(s.id) if s else self.render()
+
+    def close_goal(self) -> None:
+        gid, self.goal_in = self.goal_in, None
+        self.scroll = self.target = 0
+        self.pick(gid)
+
+    def goal_do(self, label, action, msg=None) -> None:
+        """A change that can be refused (a deadline in the way, say): then it says why."""
+        try:
+            self.do(label, action, msg)
+        except ValueError as e:
+            self.flash(str(e))
+            self.render()
+
+    def add_goal(self, cur: Goal | None = None, under=False) -> None:
+        """A goal in the list. Inside one, a step: after `cur` (the one picked with the keyboard, if any), or under it."""
+        store, made = self.store, []
+        if self.goal_in is None:
+            def save(kw):
+                self.do(f"add goal “{kw['title'].strip()}”", lambda: made.append(store.add_goal(**kw)))
+                return lambda: (self.open_goal(made[0]), self.flash(f"Added “{made[0].title}”: now its first step", True))
+            GoalEditor(self, "goal", save)
+            return
+        v = store.goal_view()
+        if cur is None and self.kb and self.current():
+            cur = self.current().item
+        if under and cannot_break(v, cur):
+            self.flash(cannot_break(v, cur))
+            return
+        parent = v.by_id[cur.id if under else cur.parent_id if cur else self.goal_in]
+        after = None if under or cur is None else cur.id
+
+        def save(kw):
+            self.do(f"add “{kw['title'].strip()}”", lambda: made.append(store.add_step(parent.id, after=after, **kw)))
+            now = store.goal_view()
+            here = now.task(now.by_id[made[0].id]) is not None
+            return lambda: (self.show_goal(made[0].id),
+                            self.flash(f"Added “{made[0].title}”" + (": it's on Today" if here else ""), True))
+        GoalEditor(self, "step", save, under=parent.title)
+
+    def edit_goal(self, g: Goal) -> None:
+        step = bool(g.parent_id)
+
+        def save(kw):
+            self.do(f"edit “{g.title}”", lambda: self.store.update_goal(g.id, **kw),
+                    f"{'Step' if step else 'Goal'} updated")
+        GoalEditor(self, "step" if step else "goal", save, g, heading=step and bool(self.store.goal_view().children(g.id)),
+                   on_delete=lambda: self.delete_goal(g))
+
+    def delete_goal(self, g: Goal) -> None:
+        v = self.store.goal_view()
+        if g.id not in v.by_id:
+            return
+        n = len(v.steps(g.id)) if v.children(g.id) else 0
+        go = lambda: self.goal_do(f"delete “{g.title}”", lambda: self.store.delete_goal(g.id), f"Deleted “{g.title}”")
+        if g.parent_id and not n:
+            go()  # one step: undo is enough, as for a task
+        else:
+            Confirm(self, "Delete step?" if g.parent_id else "Delete goal?",
+                    f"“{g.title}”" + (f" and its {n} step{'s' * (n != 1)}" if n else "") + " will go. You can undo this.",
+                    "Delete", go, danger=True)
+
+    def move_goal(self, g: Goal, by: int) -> None:
+        self.goal_do(f"move “{g.title}”", lambda: self.store.move_goal(g.id, by))
+        self.pick(g.id)
+
+    def fold(self, s: Goal) -> None:
+        self.goal_folded ^= {s.id}
+        self.pick(s.id)
+
+    def tick_step(self, s: Goal) -> None:
+        v = self.store.goal_view()
+        if v.children(s.id):
+            self.fold(s)
+        elif cannot_tick(v, s, self.store.tasks):
+            self.flash(cannot_tick(v, s, self.store.tasks))
+        else:
+            self.toggle(last_tick(self.store.tasks, s) if v.is_done(s) else v.task(s))
+
+    def goal_key(self, ks, ch, shift) -> bool:
+        """Keys on the Goals tab. True if it was one."""
+        cur = self.current()
+        g = cur.item if cur else None
+        inside, enter = self.goal_in is not None, ks in ("Return", "KP_Enter")
+        if ks == "Escape" and inside:
+            self.close_goal()
+        elif g is None:
+            return False
+        elif shift and ks in ("Up", "Down") or ch in ("K", "J"):
+            self.kb = True
+            self.move_goal(g, -1 if ks == "Up" or ch == "K" else 1)
+        elif ch == "e" or enter and inside:
+            self.edit_goal(g)
+        elif ch == "d" or ks == "Delete":
+            self.delete_goal(g)
+        elif not inside:
+            if not (enter or ks in ("space", "Right") or ch in (" ", "x")):
+                return False
+            self.kb = True
+            self.open_goal(g)
+        elif ch == "b":
+            self.add_goal(g, under=True)
+        elif ch in (" ", "x") or ks == "space":
+            self.kb = True
+            self.tick_step(g)
+        elif ks in ("Left", "Right"):
+            self.kb = True
+            if cur.view.children(g.id) and (g.id in self.goal_folded) == (ks == "Right"):
+                self.fold(g)
+            elif ks == "Left" and g.parent_id != self.goal_in:
+                self.pick(g.parent_id)
+        else:
+            return False
+        return True
+
+    def goal_menu(self, row) -> list:
+        g, v, high = row.item, row.view, self.p.high
+        order = v.goals if g.parent_id is None else v.children(g.parent_id)
+        i = order.index(g)
+        moves = [("Move up", lambda: self.move_goal(g, -1), None) if i > 0 else None,
+                 ("Move down", lambda: self.move_goal(g, 1), None) if i < len(order) - 1 else None]
+        if g.parent_id is None:
+            return [("Open", lambda: self.open_goal(g), None), ("Edit…", lambda: self.edit_goal(g), None), *moves,
+                    ("Delete…", lambda: self.delete_goal(g), high)]
+        can = not v.children(g.id) and not cannot_tick(v, g, self.store.tasks)
+        return [("Mark not done" if v.is_done(g) else "Mark done", lambda: self.tick_step(g), None) if can else None,
+                ("Add a step after…", lambda: self.add_goal(g), None),
+                ("Break down…" if not v.children(g.id) else "Add a step inside…", lambda: self.add_goal(g, under=True), None)
+                if not cannot_break(v, g) else None,
+                ("Edit…", lambda: self.edit_goal(g), None), *moves,
+                ("Delete…" if v.children(g.id) else "Delete", lambda: self.delete_goal(g), high)]
 
     # ── Insights ──
     def insights_data(self, today: date | None = None) -> Insights:
@@ -737,6 +936,7 @@ class App:
             self._streak = self.store.streak(today)
         except Exception:  # noqa: BLE001 - the header still draws without it
             self._streak = 0
+        self.names = self.store.goal_names()
         self._upcoming_n = len(self.store.upcoming_tasks(today))
         self.render_head()
         # (the tab strip blends its rounded corners into this colour: keep it in step with the theme and
@@ -874,7 +1074,8 @@ class App:
         cv.configure(bg=p.bg)
         W, H = max(cv.winfo_width(), px(300)), int(cv["height"])
         mx = self.mx
-        label = "+  New routine" if self.view == "routines" else "+  New task"
+        label = {"routines": "+  New routine", "goals": "+  New step" if self.goal_in else "+  New goal"}.get(
+            self.view, "+  New task")
         bw, bh = f.bold.measure(label) + px(36), px(40)
         x1, y0 = W - mx, (H - bh) // 2 - px(2)
         hot = self.foot_hover == "add" and not self.modal
@@ -940,7 +1141,7 @@ class App:
         for i, row in enumerate(self.rows):
             row.y0 = y
             row.y1 = y + self.draw_row(i)
-            y = row.y1 + (px(8) if row.selectable or row.kind in ("stats", "empty", "heat", "facts") else 0)
+            y = row.y1 + (px(8) if row.selectable or row.kind in ("stats", "empty", "heat", "facts", "goalhead") else 0)
         self.content_h = y + px(12)
         vh = max(1, cv.winfo_height())
         cv.configure(scrollregion=(0, 0, self.W, max(self.content_h, vh)))
@@ -1010,6 +1211,8 @@ class App:
             meta.append(("Overdue", p.high))
         if t.routine_id:
             meta.append(("Routine", p.faint if t.done else p.muted))
+        if t.goal_id:
+            meta.append((f"◎ {self.names.get(t.goal_id, 'Goal')}", p.faint if t.done else p.muted))
         if t.remind and t.time and not t.done:
             meta.append(("Reminder", p.muted))
         return meta
@@ -1072,6 +1275,8 @@ class App:
         meta = [("High", p.high if done else p.faint)] if e.priority == 1 else []
         if e.routine:
             meta.append(("Routine", p.muted))
+        if e.goal_id:
+            meta.append((f"◎ {self.names.get(e.goal_id, 'Goal')}", p.muted))
         if e.overdue_days:
             meta.append((f"{e.overdue_days} day{'s' * (e.overdue_days != 1)} late", p.muted))
         th = self.text_block(tx, y, right - rw - tx, [(e.title, f.body, p.text if done else p.muted),
@@ -1350,6 +1555,106 @@ class App:
         row.hit = {"pause": (bx0, bx1)}
         return ch
 
+    def draw_goal(self, row, y, tag, state, zone):
+        """A goal in the list: how far it is, its pace, and what's next."""
+        g, v = row.item, row.view
+        p, f = self.p, ui.f
+        pr, s = v.progress(g), v.current(g)
+        x0, x1 = self.mx, self.W - self.mx
+        fill = self.card_fill(state)
+        pad = px(18)
+        lines = [([(clip(g.title, f.h, x1 - x0 - 2 * pad), p.text)], f.h, p.text)]
+        th = self.text_block(x0 + pad, y + px(14), x1 - x0 - 2 * pad, lines, tag)
+        yy = y + px(14) + th + px(8)
+        if pr.total:
+            self.progress_bar(x0 + pad, yy, x1 - pad, pr, fill, tag)
+            yy += px(14)
+        th = self.text_block(x0 + pad, yy, x1 - x0 - 2 * pad, [
+            (self.goal_meta(g, pr), f.small, p.muted),
+            (f"Next: {s.title}" if s else "", f.small, p.text),
+            (step_text(v, s) if s else "", f.small, p.high if s and v.due(s) < v.today else p.muted)], tag)
+        h = yy + th + px(14) - y
+        self.card(y, y + h, state, tag)
+        return h
+
+    def goal_meta(self, g: Goal, pr) -> list:
+        p = self.p
+        late = pr.behind or pr.misses
+        return ([(f"{pr.done} of {pr.total}", p.muted)] if pr.total else []) + [
+            (part, p.high if late else p.ok if pr.finished else p.muted)
+            for part in pace_text(g, pr, date.today()).split(" · ")]
+
+    def progress_bar(self, x0, y, x1, pr, bg, tag) -> None:
+        p, h = self.p, px(6)
+        rrect(self.cv, x0, y, x1, y + h, h // 2, mix(bg, p.text, .1), bg, tags=tag)
+        if pr.done:
+            full = x0 + max(h, (x1 - x0) * pr.done / pr.total)
+            rrect(self.cv, x0, y, full, y + h, h // 2, p.ok, bg, tags=tag)
+
+    def draw_goalhead(self, row, y, tag, state, zone):
+        """The open goal: back to the list, its name, how far it is, and Edit."""
+        g, v = row.item, row.view
+        p, f, cv = self.p, ui.f, self.cv
+        x0, x1 = self.mx + px(4), self.W - self.mx - px(4)
+        pr = v.progress(g)
+        row.hit = {}
+        for key, text, left in (("back", "‹  All goals", True), ("edit", "Edit", False)):
+            w = f.small_b.measure(text) + px(16)
+            bx = x0 - px(8) if left else x1 - w + px(8)
+            row.hit[key] = (bx, y, bx + w, y + px(28))
+            if zone == key:
+                rrect(cv, bx, y, bx + w, y + px(28), px(8), p.surf2, p.bg, tags=tag)
+            cv.create_text(bx + px(8), y + px(14) - vc(f.small_b), text=text, font=f.small_b, anchor="w",
+                           fill=p.text if zone == key else p.muted, tags=tag)
+        yy = y + px(34)
+        yy += self.text_block(x0, yy, x1 - x0, [(g.title, f.h, p.text)], tag) + px(8)
+        if pr.total:
+            self.progress_bar(x0, yy, x1, pr, p.bg, tag)
+            yy += px(14)
+        yy += self.text_block(x0, yy, x1 - x0, [(self.goal_meta(g, pr), f.small, p.muted)], tag)
+        return yy + px(12) - y
+
+    def draw_step(self, row, y, tag, state, zone):
+        """A step: its ring ticks it when it's its turn. One with steps under it folds. The rest edits it."""
+        s, v = row.item, row.view
+        p, f, cv = self.p, ui.f, self.cv
+        kids, done = v.children(s.id), v.is_done(s)
+        now = v.current(v.root[s.id]) is s
+        x0 = self.mx + px(18) * (v.level[s.id] - 1)
+        x1 = self.W - self.mx
+        fill = self.card_fill(state) if state or not kids else p.bg
+        text = step_text(v, s)
+        parts = text.split(" · ") if text else []
+        late = now and v.due(s) < v.today
+        meta = [(part, p.high if late and part.startswith("overdue") else p.ok if part == "on Today" else p.muted)
+                for part in parts]
+        if s.priority == 1 and not kids and not done:
+            meta.insert(0, ("High", p.high))
+        tx = x0 + px(46)
+        # (a repeating step's details can be long: they wrap as one text then)
+        long = sum(f.small.measure(t) for t, _ in meta) + f.small.measure("   ·   ") * max(0, len(meta) - 1) > x1 - px(14) - tx
+        th = self.text_block(tx, y, x1 - px(14) - tx, [
+            (s.title, f.strike if done else f.small_b if kids else f.body, p.faint if done else p.text if now or kids else p.muted),
+            (" · ".join(t for t, _ in meta) if long else meta, f.small, p.high if late else p.muted)], tag)
+        h = max(px(40) if kids else px(48), th + px(18))
+        cv.move(tag, 0, (h - th) / 2)
+        rrect(cv, x0, y, x1, y + h, px(12), fill, p.bg, outline=p.accent if state == "sel" else None,
+              bw=max(1, px(1.5)), tags=(tag, tag + "bg"))
+        cv.tag_lower(tag + "bg")
+        cx, cy, size = x0 + px(24), y + h / 2, px(22)
+        if kids:
+            cv.create_text(cx, cy - vc(f.small_b), text="▸" if s.id in self.goal_folded else "▾", font=f.small_b,
+                           fill=p.text if zone == "check" else p.muted, tags=tag)
+        elif done:
+            cv.create_image(cx, cy, image=ui.art.tick(size, p.ok, "#ffffff", fill), tags=tag)
+        else:
+            ready = v.task(s) is not None and now
+            ring = p.pri(s.priority) if ready else p.faint
+            prev = mix(ring, fill, .45) if ready and zone == "check" else None
+            cv.create_image(cx, cy, image=ui.art.ring(size, ring, fill, max(1.5, ui.S * 2), prev), tags=tag)
+        row.hit = x0
+        return h
+
     def draw_facts(self, row, y, tag, state, zone):
         p, f, cv = self.p, ui.f, self.cv
         x0, x1 = self.mx, self.W - self.mx
@@ -1409,6 +1714,12 @@ class App:
                 if bx0 <= x < bx1:
                     return key
             return "check" if x < x0 + px(56) else "body"
+        if row.kind == "goal":
+            return "body"
+        if row.kind == "step":
+            return None if x < row.hit else "check" if x < row.hit + px(46) else "body"
+        if row.kind == "goalhead":
+            return next((k for k, (hx0, hy0, hx1, hy1) in (row.hit or {}).items() if hx0 <= x < hx1 and hy0 <= y < hy1), None)
         if row.kind == "health":
             bx0, bx1 = (row.hit or {}).get("pause", (0, 0))
             return "pause" if bx0 <= x < bx1 else "body"
@@ -1500,6 +1811,16 @@ class App:
                 self.keep(t)
             elif zone == "body":
                 self.edit(t)
+        elif row.kind == "goal":
+            self.open_goal(row.item)
+        elif row.kind == "goalhead":
+            if zone:
+                self.close_goal() if zone == "back" else self.edit_goal(row.item)
+        elif row.kind == "step":
+            if zone == "check":
+                self.tick_step(row.item)
+            elif zone == "body":
+                self.edit_goal(row.item)
         elif row.kind == "health":
             if zone == "pause":
                 self.toggle_routine(row.item.routine)
@@ -1560,6 +1881,8 @@ class App:
             items = [("Mark done", lambda: self.toggle(t), None), ("Tomorrow", lambda: self.tomorrow(t), None),
                      ("Edit…", lambda: self.edit(t), None), ("Keep it a week", lambda: self.keep(t), None),
                      ("Drop", lambda: self.delete_task(t), p.high)]
+        elif row.kind in ("goal", "step"):
+            items = self.goal_menu(row)
         elif row.kind in ("routine", "health"):
             it = it.routine if row.kind == "health" else it
             items = [("Edit…", lambda: self.edit(it), None),
@@ -1645,7 +1968,7 @@ class App:
             action = {"n": self.add, "z": lambda: self.undo_redo(shift), "y": lambda: self.undo_redo(True),
                       "comma": lambda: Settings(self), "w": self.on_close, "q": self.quit, "s": self.toggle_sort,
                       "1": lambda: self.set_view("today"), "2": lambda: self.set_view("routines"),
-                      "3": lambda: self.set_view("insights")}.get(low)
+                      "3": lambda: self.set_view("goals"), "4": lambda: self.set_view("insights")}.get(low)
             if action:
                 action()
                 return "break"
@@ -1717,6 +2040,8 @@ class App:
             if ch in ("f", "F"):
                 self.ins_filter(step=1 if ch == "f" else -1)
                 return "break"
+        if self.view == "goals" and self.goal_key(ks, ch, shift):
+            return "break"
         if ks in ("Tab", "ISO_Left_Tab"):
             keys = [k for k, _ in TABS]
             back = shift or ks == "ISO_Left_Tab"
@@ -1727,7 +2052,7 @@ class App:
             "a": self.add, "n": self.add, "+": self.add,
             "1": lambda: self.set_view("today"), "t": lambda: self.set_view("today"),
             "2": lambda: self.set_view("routines"),
-            "3": lambda: self.set_view("insights"), "i": lambda: self.set_view("insights"),
+            "3": lambda: self.set_view("goals"), "4": lambda: self.set_view("insights"), "i": lambda: self.set_view("insights"),
             "h": lambda: self.toggle_view("history"), "u": lambda: self.toggle_view("upcoming"),
             "r": lambda: self.set_view("today" if self.view == "routines" else "routines"),
             "s": self.toggle_sort, "w": self.show_widget, "q": self.on_close,

@@ -13,7 +13,8 @@ from lockin_dates import day_name, upcoming_heading
 from lockin_db import Damaged, NewerVersion, StorageError
 from lockin_forms import (Colors, DoneBack, Sheet, cp, edit_date, fit, put, routine_form, show_cursor, strike,
                           task_form, validate_routine, validate_task, vlen)
-from lockin_goals_tab import GoalsTab, done_text
+from lockin_goals import done_text
+from lockin_goals_tab import GoalsTab
 from lockin_insights import Health, keep_for_now
 from lockin_insights_tab import InsightsTab
 from lockin_timer import reminders_running

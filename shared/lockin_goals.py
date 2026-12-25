@@ -108,10 +108,13 @@ class Progress:
 
 
 class GoalView:
-    """The goals as a tree, with what's done and what's next, on one day."""
+    """The goals as a tree, with what's done and what's next, on one day. A snapshot: after a change, take a new one."""
 
     def __init__(self, goals: list[Goal], tasks: list, past: dict[str, dict], today: date):
         self.today = today
+        self._steps: dict[str, list[Goal]] = {}      # asked for again and again while drawing, so kept
+        self._current: dict[str, Goal | None] = {}
+        self._ends: dict[str, dict[str, date]] = {}
         self.by_id = {g.id: g for g in goals}
         kids: dict[str | None, list[Goal]] = {}
         for g in goals:
@@ -164,7 +167,9 @@ class GoalView:
 
     def steps(self, gid: str) -> list[Goal]:
         """The steps you do: those with nothing under them, in order. (A goal without steps has none.)"""
-        return [g for g in self.under(gid) if g.parent_id and not self.children(g.id)]
+        if gid not in self._steps:
+            self._steps[gid] = [g for g in self.under(gid) if g.parent_id and not self.children(g.id)]
+        return self._steps[gid]
 
     # ---------- what's done, what's next ----------
     def times_done(self, g: Goal) -> int:
@@ -176,7 +181,9 @@ class GoalView:
 
     def current(self, goal: Goal) -> Goal | None:
         """The step whose turn it is."""
-        return next((s for s in self.steps(goal.id) if self.times_done(s) < s.needed), None)
+        if goal.id not in self._current:
+            self._current[goal.id] = next((s for s in self.steps(goal.id) if self.times_done(s) < s.needed), None)
+        return self._current[goal.id]
 
     def task(self, step: Goal):
         """Its task on the board, if it has come."""
@@ -211,7 +218,9 @@ class GoalView:
     def ends(self, goal: Goal) -> dict[str, date]:
         """The day each step, and each one with steps under it, would be finished from now on: what's overdue done
         today, the rest on their days. Finished ones are left out."""
-        out: dict[str, date] = {}
+        if goal.id in self._ends:
+            return self._ends[goal.id]
+        out = self._ends[goal.id] = {}
         d = None  # the day the next one is due, at the earliest
         for s in self.steps(goal.id):
             left = s.needed - self.times_done(s)
@@ -291,6 +300,49 @@ def step_text(v: GoalView, s: Goal) -> str:
     return " · ".join(parts)
 
 
+def last_tick(tasks: list, s: Goal):
+    """The task that finished this step last, if it's still on the board."""
+    return max((t for t in tasks if t.goal_id == s.id and t.done), key=lambda t: t.date, default=None)
+
+
+def cannot_tick(v: GoalView, s: Goal, tasks: list) -> str:
+    """Why a step can't be marked done (or, once done, not done) now. '' if it can."""
+    if v.is_done(s):
+        return "" if last_tick(tasks, s) else "It was finished over 30 days ago, so it stays done"
+    now = v.current(v.root[s.id])
+    if now is not s:
+        return f"Its turn comes after “{now.title}”"
+    if v.task(s) is not None:
+        return ""
+    due = v.due(s)
+    return f"It comes {_day_word(due, v.today)}" if due > v.today else "You took it off Today: it's back tomorrow"
+
+
+def cannot_break(v: GoalView, s: Goal) -> str:
+    """Why a step can't have steps under it. '' if it can."""
+    if v.level[s.id] >= MAX_LEVELS:
+        return f"Steps go {MAX_LEVELS} levels deep: this is the last"
+    if not v.children(s.id) and (s.repeat or v.is_done(s)):
+        return f"“{s.title}” {'repeats' if s.repeat else 'is done'}, so it can't be broken down"
+    return ""
+
+
+def done_text(store, s: Goal) -> str:
+    """After a step is ticked: what comes now. 'Done · “Read chapter 2” is on Today now'"""
+    v = store.goal_view()
+    goal = v.root.get(s.id)
+    if goal is None:
+        return "Done"
+    now = v.current(goal)
+    if now is None:
+        return f"“{goal.title}” is done. Locked in. ✓"
+    due = step_text(v, now).split(" · ")
+    if v.task(now) is not None:
+        late = next((x for x in due if x.startswith("overdue")), "")
+        return f"Done · next: “{now.title}”{', ' + late if late else ''}"
+    return f"Done · “{now.title}” {next((x for x in due if x.startswith('comes')), 'is next')}"
+
+
 class GoalEdits:
     """The store's goal methods. (A part of lockin_core.Store, which has the tasks, saving and undo.)"""
     goals: list[Goal]
@@ -365,6 +417,8 @@ class GoalEdits:
         slipped stay slipped), and deadlines are checked. ValueError: nothing was changed."""
         with self.editing():
             v = self.goal_view()
+            if gid not in v.root:
+                raise ValueError("It was deleted meanwhile")  # (by another LockIN, with a form open here)
             goal = v.root[gid]
             before = v.ends(goal)
             yield v
@@ -465,13 +519,12 @@ class GoalEdits:
             for k, x in kw.items():
                 setattr(g, k, x)
             t = v.task(g)
-            if t is None:
-                return
-            for k in kw.keys() & {"title", "priority", "time", "remind", "notes"}:
-                setattr(t, k, kw[k])
-                t.reminded = False
-            if rescheduled:  # its task goes, and comes again (at once, if it's due) for its new day
-                self._withdraw([t.id], "goal changed")
+            if t is not None:
+                for k in kw.keys() & {"title", "priority", "time", "remind", "notes"}:
+                    setattr(t, k, kw[k])
+                    t.reminded = False
+            if rescheduled:  # the task on Today, of this step or one under it, goes and comes again for its new day
+                self._withdraw([t.id for s in v.under(gid) for t in v.open.get(s.id, [])], "goal changed")
 
     def move_goal(self, gid: str, by: int) -> bool:
         """Up (-1) or down (1) among the others under the same parent. False at the end."""

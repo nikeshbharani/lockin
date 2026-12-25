@@ -203,6 +203,73 @@ class Doing(Goals):
         self.assertEqual(self.home.sql("SELECT time, remind FROM tasks"), [("09:00", 1)])
 
 
+class Odd(Goals):
+    """Things that happen rarely, or to people with unusual lists. (The Windows app has the same tests.)"""
+
+    def test_new_year_and_a_leap_day(self):
+        self.home.set_day("2027-12-31")
+        b = self.goal("one", "two", ("party", "Down", "Down", "Down", "29/2/2028"), "tidy up")
+        for title, day in (("one", "2027-12-31"), ("two", "2028-01-01"), ("party", "2028-02-29"), ("tidy up", "2028-03-01")):
+            self.home.set_day(day)
+            b.keys("1", pause=0.6)
+            self.assertEqual(self.on_today(), [(title, day)])
+            b.keys("Space", pause=0.4)
+        b.keys("3", pause=0.3)
+        self.assertIn("4 of 4 · done today", self.line(b, "◎ Learn Rust"))
+
+    def test_unusual_titles(self):
+        titles = ["日本語を勉強する", "run 🏁", "<b>&amp;</b> {curly} $x [y]", "a" * 200]
+        b = self.goal(*titles)
+        self.assertEqual([t for t, in self.home.sql("SELECT title FROM goals WHERE parent_id IS NOT NULL ORDER BY position")], titles)
+        self.assertIn("日本語を勉強する", b.screen())
+        for cols in (100, 60, 34):
+            b.resize(cols, 20)
+            b.keys("Escape", "Enter", "End", "1", "3", pause=0.1)
+            for ln in b.lines():
+                self.assertLessEqual(len(ln), cols)
+        self.assertHealthy(b)
+        self.assertIn("日本語を勉強する", self.home.lockin("goals").stdout)
+
+    def test_midnight_with_a_form_open(self):
+        b = self.goal("one", "two")
+        b.keys("Up", "Space", "Down", "e", pause=0.3)
+        b.type(" for real")
+        self.day(1)                                    # two arrives behind the form
+        self.home.lockin("ls")
+        b.keys("Enter", pause=0.6)
+        self.assertEqual(self.on_today(), [("two for real", "2026-12-15")])
+        self.assertHealthy(b)
+
+    def test_the_clock_goes_back(self):
+        b = self.goal("one", "two")
+        b.keys("Up", "Space", pause=0.3)
+        for n in (5, 0, 1):
+            self.day(n)
+            b.keys("Down", pause=0.6)
+            self.assertLessEqual(len(self.on_today()), 1)
+        self.assertEqual([t for t, _ in self.on_today()], ["two"])
+        self.assertHealthy(b)
+
+    def test_a_month_away_on_a_repeating_step(self):
+        self.goal(("run", "Down", "Right", "Right", "Down", "4"), "rest").close()  # weekdays, 4 times
+        self.day(30)
+        b = self.open(cols=100, rows=30)
+        done = []
+        while self.on_today() and len(done) < 9:       # all owed from back then: they can be caught up now
+            done += self.on_today()
+            b.keys("Space", pause=0.4)
+        self.assertEqual(done, [("run", f"2026-12-{d}") for d in (14, 15, 16, 17)] + [("rest", "2026-12-18")])
+
+    def test_a_later_start_takes_the_step_off_today(self):
+        b = self.goal("Basics")
+        self.step(b, "one", key="b")
+        b.keys("Up", "e", "Down", pause=0.2)
+        b.type("+3")
+        b.keys("Enter", pause=0.4)
+        self.assertEqual(self.on_today(), [])
+        self.assertIn("comes Thu 17 Dec", self.line(b, "one"))
+
+
 class Changing(Goals):
     def test_edit_follows_to_today_and_back(self):
         b = self.goal("one")

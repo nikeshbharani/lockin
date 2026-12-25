@@ -6,7 +6,7 @@ import curses
 from datetime import date
 
 from lockin_forms import (Colors, cp, fit, goal_form, put, step_form, strike, validate_goal, validate_step, vlen)
-from lockin_goals import MAX_LEVELS, Goal, GoalView, pace_text, step_text
+from lockin_goals import Goal, GoalView, cannot_break, cannot_tick, done_text, last_tick, pace_text, step_text
 
 BAR_W = 12
 PRI_SHORT = {1: "!!!", 2: "!! ", 3: "!  "}
@@ -271,13 +271,10 @@ class GoalsTab:
                 self.open(store.goal_view(), made[0])
                 app.msg = f"Added “{made[0].title}”: now its first step (a)"
             return
-        if under and v.level[cur.id] >= MAX_LEVELS:
-            app.msg = f"Steps go {MAX_LEVELS} levels deep: this is the last"
+        if under and cannot_break(v, cur):
+            app.msg = cannot_break(v, cur)
             return
         parent = v.by_id[cur.id if under else cur.parent_id if cur else self.inside]
-        if under and not v.children(cur.id) and (cur.repeat or v.is_done(cur)):
-            app.msg = f"“{cur.title}” {'repeats' if cur.repeat else 'is done'}, so it can't be broken down"
-            return
 
         def save(values):
             kw = validate_step(values, order=order)
@@ -315,37 +312,16 @@ class GoalsTab:
 
     def tick(self, v: GoalView, s: Goal) -> None:
         """Space: the step on Today is done. On a finished step: not done after all."""
-        app, now = self.app, v.current(v.root[s.id])
+        app = self.app
         if v.children(s.id):
             self.folded ^= {s.id}
+        elif cannot_tick(v, s, self.store.tasks):
+            app.msg = cannot_tick(v, s, self.store.tasks)
         elif v.is_done(s):
-            t = max((t for t in self.store.tasks if t.goal_id == s.id and t.done), key=lambda t: t.date, default=None)
-            if t is None:
-                app.msg = "It was finished over 30 days ago, so it stays done"
-            else:
-                app.do(f"reopen “{s.title}”", lambda: self.store.toggle(t.id))
-                app.msg = f"Reopened “{s.title}”  (u to undo)"
-        elif now is not s:
-            app.msg = f"Its turn comes after “{now.title}”"
-        elif v.task(s) is None:
-            app.msg = f"It {step_text(v, s).split(' · ')[-1]}" if v.due(s) > v.today else "You took it off Today: it's back tomorrow"
+            t = last_tick(self.store.tasks, s)
+            app.do(f"reopen “{s.title}”", lambda: self.store.toggle(t.id))
+            app.msg = f"Reopened “{s.title}”  (u to undo)"
         else:
             t = v.task(s)
             app.do(f"tick “{s.title}”", lambda: self.store.toggle(t.id))
             app.msg = done_text(self.store, s)
-
-
-def done_text(store, s: Goal) -> str:
-    """After a step is ticked: what comes now. 'Done · “Read chapter 2” is on Today now'"""
-    v = store.goal_view()
-    goal = v.root.get(s.id)
-    if goal is None:
-        return "Done"
-    now = v.current(goal)
-    if now is None:
-        return f"“{goal.title}” is done. Locked in. ✓"
-    due = step_text(v, now).split(" · ")
-    if v.task(now) is not None:
-        late = next((x for x in due if x.startswith("overdue")), "")
-        return f"Done · next: “{now.title}”{', ' + late if late else ''}"
-    return f"Done · “{now.title}” {next((x for x in due if x.startswith('comes')), 'is next')}"

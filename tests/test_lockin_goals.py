@@ -364,12 +364,32 @@ class Editing(Clock):
         self.go(2)
         self.assertEqual(self.today(), ["one"])
 
+    def test_a_later_date_on_a_heading_or_the_goal_takes_its_step_off_today(self):
+        g, (h,) = self.goal("Basics")
+        self.st.add_step(h.id, "one")
+        for x, n in ((h, 2), (g, 4)):
+            self.assertEqual(self.today(), ["one"])
+            self.undo.do("later", lambda x=x, n=n: self.st.update_goal(x.id, start=day(n)))
+            self.assertEqual(self.today(), [])
+            self.undo.undo()
+        self.st.update_goal(g.id, start=day(3))
+        self.go(3)
+        self.assertEqual([(t.title, t.date) for t in self.st.tasks], [("one", day(3))])
+
     def test_editing_an_overdue_step_keeps_its_day(self):
         _, (run,) = self.goal({"title": "run", "repeat": "days", "days": [0, 2], "times": 4})
         self.go(1)
         tid = self.st.tasks[0].id
         self.st.update_goal(run.id, title="jog", repeat="days", days=[0, 2], times=5, start=None)
         self.assertEqual([(t.id, t.title, t.date) for t in self.st.tasks], [(tid, "jog", day(0))])
+
+    def test_deleted_by_another_lockin_meanwhile(self):
+        g, (one,) = self.goal("one")
+        Store(self.path).delete_goal(g.id)
+        for change in (lambda: self.st.add_step(one.id, "x"), lambda: self.st.update_goal(one.id, title="x"),
+                       lambda: self.st.move_goal(g.id, 1), lambda: self.st.delete_goal(g.id)):
+            with self.assertRaisesRegex(ValueError, "deleted meanwhile"):
+                change()
 
     def test_nonsense_is_refused_and_changes_nothing(self):
         g, (one,) = self.goal("one")

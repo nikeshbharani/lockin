@@ -8,6 +8,7 @@ from datetime import date, timedelta
 
 from lockin_core import Task, clean_title
 from lockin_dates import DAY_NAMES, date_example, day_name, days_ago, effect_text, fmt_stamp, parse_time, plan_date
+from lockin_goals import STEP_REPEATS
 from lockin_system import IS_WIN, set_startup, startup_enabled
 from lockin_widgets import THEME_NAMES, Btn, DayPicker, Field, Segmented, Switch, mix, px, rrect, ui, vc
 
@@ -165,8 +166,9 @@ class Editor(Sheet):
     def build(self, body):
         p, item, kind = self.p, self.item, self.kind
         self.label(body, ("Edit " if item else "New ") + kind, ui.f.h).pack(anchor="w")
-        if kind == "task" and item and item.routine_id:
-            self.label(body, "From a routine: changes here apply to today only.", ui.f.small, p.muted).pack(anchor="w")
+        if kind == "task" and item and (item.routine_id or item.goal_id):
+            self.label(body, "From a routine: changes here apply to today only." if item.routine_id else
+                       f"A step of ◎ {self.app.names.get(item.goal_id, 'a goal')}", ui.f.small, p.muted).pack(anchor="w")
 
         self.section(body, "Task" if kind == "task" else "Routine", 14)
         self.title = Field(body, self.pal, item.title if item else "",
@@ -293,6 +295,124 @@ class Editor(Sheet):
             self.app.delete_task(self.item)
         else:
             self.app.ask_delete_routine(self.item)
+
+
+class GoalEditor(Sheet):
+    """Add or edit a goal (kind 'goal') or a step of one ('step'). `heading`: a step with steps under it, which is only
+    a name and dates. on_save(fields) keeps it; a ValueError from it shows in the form, which stays open."""
+    dismissable = False
+
+    def __init__(self, app, kind, on_save, item=None, under="", heading=False, on_delete=None):
+        self.kind, self.on_save, self.item, self.under = kind, on_save, item, under
+        self.heading, self.on_delete = heading, on_delete
+        super().__init__(app)
+
+    def _dates(self, body, *fields):
+        """Optional dates side by side: (attribute, label, what an empty one says)."""
+        grid = tk.Frame(body, bg=self.p.surf)
+        grid.pack(fill="x")
+        self.shown = {}
+        for i, (key, label, empty) in enumerate(fields):
+            grid.columnconfigure(i, weight=1, uniform="c")
+            cell = tk.Frame(grid, bg=self.p.surf)
+            cell.grid(row=0, column=i, sticky="nsew", padx=(px(6) * (i > 0), px(6) * (i < len(fields) - 1)))
+            self.section(cell, label)
+            iso = getattr(self.item, key) if self.item else None
+            today = date.today()
+            self.shown[key] = "" if not iso else "today" if iso == today.isoformat() else \
+                "tomorrow" if iso == (today + timedelta(days=1)).isoformat() else iso
+            field = Field(cell, self.pal, self.shown[key], empty)
+            field.pack(fill="x")
+            setattr(self, key, field)
+
+    def build(self, body):
+        p, item, step = self.p, self.item, self.kind == "step"
+        self.label(body, ("Edit " if item else "New ") + self.kind, ui.f.h).pack(anchor="w")
+        if self.under:
+            self.label(body, f"In “{self.under}”", ui.f.small, p.muted, wraplength=px(self.WIDTH - 60)).pack(anchor="w")
+        self.section(body, self.kind, 14)
+        self.title = Field(body, self.pal, item.title if item else "", "e.g. Read chapter 1" if step else "e.g. Learn Rust")
+        self.title.pack(fill="x")
+        does = step and not self.heading
+        if does:
+            self.section(body, "Repeat")
+            self.repeat = Segmented(body, self.pal, [("", "Once"), ("daily", "Daily"), ("weekdays", "Weekdays"),
+                                                     ("weekends", "Weekends"), ("days", "Pick days")],
+                                    (item.repeat or "") if item else "", self._repeat_changed)
+            self.repeat.pack(fill="x")
+            self.extra = tk.Frame(body, bg=p.surf)
+            self.extra.pack(fill="x")
+            self.days = DayPicker(self.extra, self.pal, set(item.days if item and item.days else [0, 2, 4]))
+            self.count = tk.Frame(self.extra, bg=p.surf)
+            self.times = Field(self.count, self.pal, str(item.times or "") if item else "", "How many times?")
+            self.times.pack(fill="x")
+            self.hint(self.count, "The next step comes once it's been done that many times.")
+            self._repeat_changed(self.repeat.value, relayout=False)
+            self.section(body, "Priority")
+            self.pri = Segmented(body, self.pal, [(1, "High"), (2, "Medium"), (3, "Low")], item.priority if item else 2,
+                                 dots={1: p.high, 2: p.med, 3: p.low})
+            self.pri.pack(fill="x")
+        self._dates(body, ("start", "Not before" if step else "Start", "Any day" if step else "Today"),
+                    ("deadline", "Deadline", "None"))
+        self.hint(body, f"fri · +10 · {date_example(self.app.store.date_order)} · 2026-12-25")
+        if does:
+            self.section(body, "Time (optional)")
+            self.time = Field(body, self.pal, (item.time or "") if item else "", "Any time")
+            self.time.pack(fill="x")
+            self.remind = self.switch_row(body, "Remind me", "A notification at the set time", item.remind if item else False)
+        if item:
+            self.label(body, f"Added {fmt_stamp(item.created)}", ui.f.small, p.faint).pack(anchor="w", pady=(px(12), 0))
+        self.err = self.label(body, "", ui.f.small_b, p.high, wraplength=px(self.WIDTH - 60))
+        self.err.pack(anchor="w", pady=(px(10), 0))
+        bar = self.buttons(body)
+        Btn(bar, self.pal, "Save", self.submit, "primary").pack(side="right")
+        Btn(bar, self.pal, "Cancel", self.close, "ghost").pack(side="right", padx=(0, px(8)))
+        if item and self.on_delete:
+            Btn(bar, self.pal, "Delete", lambda: (self.close(), self.on_delete()), "danger").pack(side="left")
+
+    def _repeat_changed(self, key, relayout=True):
+        self.days.pack_forget()
+        self.count.pack_forget()
+        if key == "days":
+            self.days.pack(fill="x", pady=(px(8), 0))
+        if key:
+            self.count.pack(fill="x", pady=(px(8), 0))
+        self.extra.config(height=1)  # (an emptied frame keeps its old height otherwise)
+        if relayout:
+            self.layout()
+
+    def focus_first(self):
+        self.title.focus()
+
+    def fields(self) -> dict:
+        order = self.app.store.date_order
+
+        def day(key):
+            text = getattr(self, key).get()
+            return plan_date(text, current=getattr(self.item, key) if self.item else None,
+                             shown=self.shown[key] or None, order=order) if text.strip() else None
+        out = dict(title=self.title.get(), start=day("start"), deadline=day("deadline"))
+        if self.kind == "goal" or self.heading:
+            return out
+        rep, tm, times = self.repeat.value, parse_time(self.time.get()), self.times.get().strip()
+        assert not rep or rep in STEP_REPEATS
+        if self.remind.value and not tm:
+            raise ValueError("A reminder needs a time (or turn Remind me off)")
+        return {**out, "repeat": rep or None, "days": sorted(self.days.days) if rep == "days" else [],
+                "times": (int(times) if times.isascii() and times.isdigit() else 0) if rep else None,
+                "priority": self.pri.value, "time": tm, "remind": bool(self.remind.value and tm)}
+
+    def submit(self):
+        try:
+            done = self.on_save(self.fields())
+        except ValueError as e:
+            self.err.config(text=str(e))
+            self.layout()
+            self.reveal(self.err)
+            return
+        self.close()
+        if done:
+            done()
 
 
 class Confirm(Sheet):
@@ -505,8 +625,8 @@ class Settings(Sheet):
 
 SHORTCUTS = [
     ("Anywhere", [
-        ("A  ·  N  ·  Ctrl+N", "New task (a routine on Routines)"),
-        ("1  2  3  ·  Tab  ·  Shift+Tab", "Today · Routines · Insights"),
+        ("A  ·  N  ·  Ctrl+N", "New task (a routine on Routines, a goal or step on Goals)"),
+        ("1  2  3  4  ·  Tab  ·  Shift+Tab", "Today · Routines · Goals · Insights"),
         ("I", "Insights"),
         ("R", "Routines (again: back to Today)"),
         ("U", "Upcoming: tasks for later days (again or Esc: back)"),
@@ -527,6 +647,14 @@ SHORTCUTS = [
         ("Enter  ·  E", "Edit"),
         ("D  ·  Delete", "Delete"),
         ("P", "Next priority"),
+    ]),
+    ("On Goals", [
+        ("Enter  ·  Esc", "Open a goal · back to the list"),
+        ("Space", "The step on Today is done"),
+        ("A  ·  B", "Add a step after this one · break this one down"),
+        ("Shift+↑ ↓  ·  K J (capital)", "Move it up · down"),
+        ("← →", "Fold · unfold"),
+        ("E  ·  D", "Edit · delete"),
     ]),
     ("On Insights", [
         ("↑ ↓", "The day before · after, going round through Needs a look"),
