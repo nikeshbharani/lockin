@@ -33,9 +33,9 @@ class Insights(E2E):
         b.keys("3", pause=0.4)
         self.assertIn("Show   All   Routines   Tasks", b.screen())
         self.assertTrue(self.day_line(b).startswith("Today · 0 of 2 so far · open: "), b.screen())
-        b.keys("Down")                            # today is the bottom of this week's column: round to Monday
-        self.assertTrue(self.day_line(b).startswith("Mon 14 Dec"))
-        b.keys("Up")                              # and from Monday round to the bottom (nothing is stuck)
+        b.keys("Down")                            # today is the bottom of this week's column: into the list
+        self.assertIn("Gym", b.selected())
+        b.keys("Up")                              # and back up to the day it came from
         self.assertTrue(self.day_line(b).startswith("Today"))
         b.keys("Up")
         self.assertEqual(self.day_line(b), "Yesterday · 2 of 2 done")
@@ -89,7 +89,7 @@ class Insights(E2E):
         b = self.open()
         before = self.home.board()
         b.keys("3", "Space", "d", "e", "p", "s", "BSpace", "Enter", pause=0.2)
-        self.assertIn("Insights only shows how it went", b.screen())
+        self.assertIn("Move down to the list to pick something", b.screen())
         self.assertEqual(self.home.board(), before)
         self.assertNotIn("What do you need to do?", b.screen())  # no form opened
         b.keys("a", pause=0.3)                     # but a adds a task, as everywhere but Routines
@@ -146,12 +146,19 @@ class Insights(E2E):
 
 
 class Empty(E2E):
+    TODAY = "2026-12-23"  # a Wednesday
+
     def test_a_new_board(self):
         b = self.open()
         b.keys("3", pause=0.4)
         self.assertIn("0 done in the past year", b.screen())
         self.assertIn("Streak     0 days · longest 0", b.screen())
-        b.keys("Left", "f", "f", "f", "F", "Home", "End", "Down", "Up", pause=0.1)
+        b.keys("Space", pause=0.2)
+        self.assertIn("Insights only shows how it went", b.screen())
+        b.keys("Left", "f", "f", "f", "F", "Home", "End", pause=0.1)
+        b.keys("Down", pause=0.2)                 # nothing listed: round the week's column, to Monday
+        self.assertIn("Mon 21 Dec", b.screen())
+        b.keys("Up", pause=0.1)
         self.assertIn("Needs a look · nothing right now", b.screen())
         self.assertHealthy(b)
 
@@ -277,3 +284,106 @@ class Stuck(E2E):
         self.assertIn("Call the bank", b.selected())
         self.assertIn("Show", b.screen())            # the squares stay on screen
         self.assertHealthy(b)
+
+    def test_a_key_at_midnight_is_for_the_task_that_was_picked(self):
+        self.b.keys("w", pause=0.4)                  # Plan the trip comes back on the 25th, on top
+        self.b.close()
+        self.home.set_day("2026-12-24")
+        b = self.open(cols=110, rows=34)
+        b.keys("3", pause=0.4)
+        self.assertIn("Call the bank", b.selected())
+        self.home.set_day("2026-12-25")
+        b.keys("d", pause=0.5)
+        self.assertIn("Plan the trip", self.dates())
+        self.assertNotIn("Call the bank", self.dates())
+
+
+class Health(E2E):
+    TODAY = "2026-12-07"  # a Monday
+
+    def setUp(self):
+        super().setUp()
+        h, day = self.home, self.TODAY
+        h.lockin("routine", "Read 20 pages", "--daily", "-t", "21:30")
+        h.lockin("routine", "Gym", "--daily")
+        for n in range(10):
+            h.lockin("ls")
+            h.lockin("done", h.number("Gym"))
+            if n < 2:
+                h.lockin("done", h.number("Read 20 pages"))
+            day = day_after(day)
+            h.set_day(day)
+        h.lockin("routine", "Stretch", "--daily")   # today, the 17th: too new to say
+        self.b = self.open(cols=110, rows=36)
+        self.b.keys("3", pause=0.4)
+
+    def routines(self) -> dict:
+        return dict(self.home.sql("SELECT title, active FROM routines WHERE deleted_at IS NULL"))
+
+    def test_weakest_first_and_opens_on_it(self):
+        lines = self.b.lines()
+        self.assertTrue(any("Needs a look · 1 routine under 50%" in ln for ln in lines), self.b.screen())
+        head = next(n for n, ln in enumerate(lines) if "Routines · last 30 due days" in ln)
+        self.assertIn("Read 20 pages  Every day at 21:30", lines[head + 1])
+        self.assertIn("20% · 2 of 10 days", lines[head + 1])
+        self.assertIn("100% · 10 of 10 days", lines[head + 2])
+        self.assertIn("new · no days yet", lines[head + 3])
+        self.assertIn("Read 20 pages", self.b.selected())
+        self.assertIn("␣ pause", self.b.screen())
+
+    def test_pause_and_undo(self):
+        b = self.b
+        b.keys("Space", pause=0.4)
+        self.assertEqual(self.routines()["Read 20 pages"], 0)
+        self.assertIn("Needs a look · nothing right now", b.screen())
+        b.keys("u", pause=0.4)
+        self.assertEqual(self.routines()["Read 20 pages"], 1)
+        self.assertIn("1 routine under 50%", b.screen())
+        self.assertIn("Show", b.screen())
+
+    def test_delete_asks_first(self):
+        b = self.b
+        b.keys("d", pause=0.3)
+        self.assertIn("(y/n)", b.screen())
+        b.keys("n", pause=0.3)
+        self.assertIn("Read 20 pages", self.routines())
+        b.keys("d", "y", pause=0.4)
+        self.assertNotIn("Read 20 pages", self.routines())
+        b.keys("u", pause=0.4)
+        self.assertIn("Read 20 pages", self.routines())
+
+    def test_edit_opens_the_routine_form(self):
+        b = self.b
+        b.keys("e", pause=0.4)
+        self.assertIn("Repeat", b.screen())
+        b.keys("End")
+        b.type(" a day")
+        b.keys("Enter", pause=0.5)
+        self.assertIn("Read 20 pages a day", self.routines())
+        self.assertIn("Read 20 pages a day", b.selected())  # still on it
+        self.assertHealthy(b)
+
+    def test_stuck_task_keys_do_nothing_here(self):
+        b = self.b
+        before = self.routines()
+        b.keys("w", pause=0.3)
+        self.assertIn("That key is for stuck tasks", b.screen())
+        self.assertEqual(self.routines(), before)
+
+    def test_goes_round_with_a_stuck_task_on_top(self):
+        self.home.set_day("2026-12-13")
+        self.home.lockin("add", "Plan the trip")
+        self.home.set_day("2026-12-17")
+        b = self.open(cols=80, rows=24)
+        b.keys("3", pause=0.4)
+        for want in ("Plan the trip", "Read 20 pages", "Gym", "Stretch", "", ):
+            self.assertIn(want, b.selected()) if want else self.assertEqual(b.selected(), "")
+            b.keys("Down")
+        b.keys("Up", "Up")
+        self.assertIn("Stretch", b.selected())
+        self.assertHealthy(b)
+
+    def test_all_well_opens_on_today(self):
+        self.b.keys("Space", "1", "3", pause=0.4)   # the weak one paused: only good and new ones left
+        self.assertEqual(self.b.selected(), "")
+        self.assertIn("↑↓ day", self.b.screen())

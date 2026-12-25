@@ -5,9 +5,9 @@ import unittest
 from datetime import date, timedelta
 from pathlib import Path
 
-from lockin_core import History, Store, Task
-from lockin_insights import (KEEP_DAYS, WEEKS, Day, Figures, Insights, Stuck, day_text, grid_start, keep_for_now,
-                             stuck_tasks, trend_text)
+from lockin_core import History, Routine, Store, Task
+from lockin_insights import (KEEP_DAYS, WEEKS, Day, Figures, Insights, Stuck, change_stamp, day_text, grid_start,
+                             keep_for_now, stuck_tasks, trend_text, weekend_hint)
 from tests import close_databases
 
 TODAY = date(2026, 12, 23)  # a Wednesday
@@ -404,3 +404,98 @@ class StuckTasks(unittest.TestCase):
         self.assertEqual(self.names(), [])
         undo.redo()                     # and redone: 3
         self.assertEqual(self.names(), ["Call the bank"])
+
+
+class RoutineHealth(Base):
+    def routine(self, title: str, **kw):
+        self.store.routines.append(Routine(title, **kw))
+        return self.store.routines[-1]
+
+    def history(self, r, done, days=range(1, 31)) -> None:
+        """The routine's record on each of these days ago, done where done(day) says."""
+        for n in days:
+            if r.occurs_on(ago(n)):
+                self.put(ago(n), r.title, "done" if done(ago(n)) else "missed", routine=r.id)
+
+    def one(self):
+        return self.insights().health[0]
+
+    def test_weakest_first_and_new_ones_last(self):
+        for title, k in (("strong", 9), ("weak", 3), ("middling", 6)):
+            self.history(self.routine(title), lambda d, k=k: d.toordinal() % 10 < k)
+        self.history(self.routine("new"), lambda d: False, range(1, 4))
+        self.routine("never due")
+        hs = self.insights().health
+        self.assertEqual([h.routine.title for h in hs], ["weak", "middling", "strong", "never due", "new"])
+        self.assertEqual([h.weak for h in hs], [True, False, False, False, False])
+        self.assertEqual([h.text() for h in hs][:1] + [h.text() for h in hs][3:],
+                         ["30% · 9 of 30 days", "new · no days yet", "new · 0 of 3 days so far"])
+
+    def test_just_the_last_30_due_days(self):
+        r = self.routine("Gym", repeat="days", days=[0, 2, 4])
+        self.history(r, lambda d: d > ago(75), range(1, 200))
+        h = self.one()
+        self.assertEqual(h.due, 30)          # ten weeks of three
+        self.assertEqual((h.rate, h.weak), (100, False))
+
+    def test_half_is_not_weak_and_needs_seven_days(self):
+        r = self.routine("Read")
+        self.history(r, lambda d: d.toordinal() % 2 == 0, range(1, 7))
+        self.assertIsNone(self.one().rate)   # six days: too new to say
+        self.history(r, lambda d: True, range(7, 9))
+        self.assertEqual((self.one().due, self.one().weak), (8, False))
+
+    def test_paused_one_date_and_before_records_are_left_out(self):
+        self.routine("paused", active=False)
+        self.routine("dentist", repeat="once", date=TODAY.isoformat())
+        r = self.routine("Read")
+        self.history(r, lambda d: True, range(20, 40))
+        self.since(ago(10))
+        self.put(ago(3), "Read", "paused", routine=r.id)
+        hs = self.insights().health
+        self.assertEqual([(h.routine.title, h.due) for h in hs], [("Read", 0)])
+
+    def test_weekend_hint_and_taking_it(self):
+        r = self.routine("Read")
+        self.history(r, lambda d: d.weekday() < 5)
+        weak = self.routine("Run")
+        self.history(weak, lambda d: d.weekday() >= 5)
+        hs = {h.routine.title: h for h in self.insights().health}
+        self.assertEqual(hs["Run"].hint, "100% at weekends, 0% on weekdays: drop the weekdays?")
+        self.assertEqual(weekend_hint([(ago(n), ago(n).weekday() < 5) for n in range(1, 31)]),
+                         "100% on weekdays, 0% at weekends: drop the weekends?")
+        self.assertEqual((hs["Read"].weak, hs["Read"].hint),  # said even when it isn't weak: weekends are few
+                         (False, "100% on weekdays, 0% at weekends: drop the weekends?"))
+        weak.repeat = "weekends"            # taken: the weekday misses no longer count
+        h = next(h for h in self.insights().health if h.routine is weak)
+        self.assertEqual((h.rate, h.weak, h.hint), (100, False, ""))
+
+    def test_no_hint_when_both_are_bad_or_too_few(self):
+        self.history(self.routine("Read"), lambda d: False)
+        self.assertEqual((self.one().weak, self.one().hint), (True, ""))
+        self.assertEqual(weekend_hint([(ago(n), ago(n).weekday() < 5) for n in range(1, 8)]), "")  # one weekend
+
+    def test_a_day_with_two_copies_counts_once(self):
+        r = self.routine("Read")
+        self.put(ago(1), "Read", "missed", routine=r.id)
+        self.put(ago(1), "Read", "done", routine=r.id)
+        self.assertEqual((self.one().done, self.one().due), (1, 1))
+
+    def test_what_insights_opens_on(self):
+        r = self.routine("Read")
+        self.history(r, lambda d: True)
+        ins = self.insights()
+        self.assertEqual((ins.needs_look, ins.look_text(), len(ins.listed)), (False, "", 1))
+        self.history(self.routine("Run"), lambda d: False)
+        self.store.tasks.append(Task("Plan the trip", date=ago(5).isoformat()))
+        ins = self.insights()
+        self.assertEqual((ins.needs_look, ins.look_text()), (True, "1 stuck task · 1 routine under 50%"))
+        self.assertEqual([x.id for x in ins.listed][0], self.store.tasks[-1].id)
+
+    def test_the_stamp_sees_a_changed_schedule_or_a_pause(self):
+        r = self.routine("Read")
+        a = change_stamp(self.store, TODAY)
+        r.repeat = "weekdays"
+        b = change_stamp(self.store, TODAY)
+        r.active = False
+        self.assertEqual(len({a, b, change_stamp(self.store, TODAY)}), 3)

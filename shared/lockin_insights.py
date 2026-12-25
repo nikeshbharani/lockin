@@ -22,6 +22,9 @@ MIN_TIMES = 5               # finished tasks with a time before "half done by" i
 STUCK_DAYS = 3              # a one-off task still open this many days after its date is stuck
 STUCK_MOVES = 3             # ... and so is one moved to a later date this many times
 KEEP_DAYS = 7               # "Keep it" takes a stuck task off the list for this long
+HEALTH_DAYS = 30            # a routine's health is about its last 30 due days
+HEALTH_MIN = 7              # ... and says nothing until it has been due this many times
+WEAK = 50                   # under this %, a routine needs a look
 
 
 @dataclass
@@ -73,6 +76,15 @@ def grid_start(today: date) -> date:
     return today - timedelta(days=today.weekday()) - timedelta(weeks=WEEKS - 1)
 
 
+def change_stamp(store, today: date) -> tuple:
+    """Differs whenever Insights would: another process's save changes the log's stamp, and this one's own
+    changes show in the tasks, the routines and the "kept" setting. The apps read Insights again when it does."""
+    return (store.log.stamp(), today,
+            hash(tuple((t.id, t.title, t.done, t.date, t.priority, t.time) for t in store.tasks)),
+            hash(tuple((r.id, r.title, r.time, r.priority, r.active, r.repeat, tuple(r.days), r.date)
+                       for r in store.routines)), str(store.settings.get("kept")))
+
+
 class Insights:
     """Read once, then ask for any filter. A filter is "all", "routines", "tasks" or "routine:<id>"."""
 
@@ -86,7 +98,25 @@ class Insights:
             self.times = store.log.done_times(self.start.isoformat())
         self.board = store.today_tasks(self.today)
         self.stuck = stuck_tasks(store, self.today)
+        self.health = routine_health(store.routines, self.rows, self.since)
         self._days: dict[str, list[Day]] = {}
+
+    # ---------- needs a look ----------
+    @property
+    def listed(self) -> list:
+        """The list under the figures, in the order it's shown: stuck tasks, then the routines' health."""
+        return self.stuck + self.health
+
+    @property
+    def needs_look(self) -> bool:
+        """Something is stuck or a routine is weak, so Insights opens on the list (whose first row it then is)."""
+        return bool(self.stuck) or any(h.weak for h in self.health)
+
+    def look_text(self) -> str:
+        """'2 stuck tasks · 1 routine under 50%', or ''."""
+        weak = sum(h.weak for h in self.health)
+        parts = [plural(len(self.stuck), "stuck task")] if self.stuck else []
+        return " · ".join(parts + ([f"{plural(weak, 'routine')} under {WEAK}%"] if weak else []))
 
     # ---------- filters ----------
     def filters(self) -> list[tuple[str, str]]:
@@ -220,6 +250,10 @@ class Stuck:
     waiting: int               # days since its date (0 if it isn't due yet)
     moved: int                 # times its date was changed to a later one
 
+    @property
+    def id(self) -> str:
+        return self.task.id
+
     def text(self) -> str:
         """'waiting 12 days · moved 3 times'"""
         parts = [f"waiting {plural(self.waiting, 'day')}"] if self.waiting >= STUCK_DAYS else []
@@ -264,6 +298,70 @@ def keep_for_now(store, task_id: str, today: date | None = None) -> date:
     marks[task_id] = back.isoformat()
     store.set_setting("kept", marks)
     return back
+
+
+@dataclass
+class Health:
+    """How a routine is holding up over its last HEALTH_DAYS due days (today, still going, left out)."""
+    routine: object            # the Routine
+    done: int
+    due: int
+    hint: str = ""             # what its days suggest changing, weak or not (see weekend_hint)
+
+    @property
+    def id(self) -> str:
+        return self.routine.id
+
+    @property
+    def rate(self) -> int | None:
+        return pct(self.done, self.due) if self.due >= HEALTH_MIN else None
+
+    @property
+    def weak(self) -> bool:
+        return self.due >= HEALTH_MIN and 100 * self.done < WEAK * self.due
+
+    def text(self) -> str:
+        """'38% · 11 of 29 days', or while it's too new to say: 'new · 2 of 3 days so far'"""
+        if not self.due:
+            return "new · no days yet"
+        if self.rate is None:
+            return f"new · {self.done} of {plural(self.due, 'day')} so far"
+        return f"{self.rate}% · {self.done} of {self.due} days"
+
+
+def weekend_hint(days: list[tuple[date, bool]]) -> str:
+    """'80% on weekdays, 12% at weekends: drop the weekends?' (or the other way round), when a routine does well
+    on one and badly on the other. Single weekdays aren't compared: four or so of each would be mostly chance."""
+    week = [done for d, done in days if d.weekday() < 5]
+    end = [done for d, done in days if d.weekday() >= 5]
+    if len(week) < 4 or len(end) < 4:
+        return ""
+    a, b = pct(sum(week), len(week)), pct(sum(end), len(end))
+    if a >= 60 and b <= 30:
+        return f"{a}% on weekdays, {b}% at weekends: drop the weekends?"
+    if b >= 60 and a <= 30:
+        return f"{b}% at weekends, {a}% on weekdays: drop the weekdays?"
+    return ""
+
+
+def routine_health(routines: list, rows: list[dict], since: str | None) -> list[Health]:
+    """The running routines (not one-date ones), weakest first and those too new to say last. Only days the
+    routine's present schedule has are counted, so dropping its weekends also drops their misses."""
+    by_id = {r.id: r for r in routines if r.active and r.repeat != "once"}
+    days: dict[str, dict[date, bool]] = {rid: {} for rid in by_id}
+    for row in rows:
+        r = by_id.get(row["routine_id"])
+        if r is None or row["outcome"] == "paused" or not since or row["day"] < since:
+            continue  # (before full records only finished days are known, which would flatter it)
+        d = date.fromisoformat(row["day"])
+        if r.occurs_on(d):
+            days[r.id][d] = days[r.id].get(d, False) or row["outcome"] == "done"
+    out = []
+    for rid, seen in days.items():
+        last = sorted(seen.items())[-HEALTH_DAYS:]
+        out.append(Health(by_id[rid], sum(done for _, done in last), len(last), weekend_hint(last)))
+    return sorted(out, key=lambda h: (h.rate is None, h.done / h.due if h.due else 0, h.routine.priority,
+                                      h.routine.title.lower()))
 
 
 # ---------- the grid's layout, the same in both apps ----------

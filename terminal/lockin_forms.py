@@ -488,7 +488,7 @@ SHORTCUTS = [
      ("Move", [("↑ ↓  j k", "one row"), ("PgUp PgDn", "a screenful"), ("Home End", "first · last (g G)")]),
      ("Insights", [("↑ ↓", "a day, round through the list"), ("← →", "a week (PgUp PgDn: 4)"),
                    ("Home End", "first day · today"), ("f  F", "next · previous filter"),
-                   ("t  w", "tomorrow · keep it a week")])],
+                   ("t  w", "stuck: tomorrow · keep")])],
     [("Go to", [("Tab  Shift+Tab", "next · previous tab"), ("1 2 3", "straight to a tab"), ("h", "History"),
                 ("l", "Upcoming"), ("Esc", "back to the tab"), ("q", "quit")]),
      ("While typing in a form", [("↑ ↓  Tab", "other fields"), ("Shift+← →", "select text"), ("Ctrl+W", "delete a word"),

@@ -491,6 +491,7 @@ SHORTCUTS = [
         ("F  ·  Shift+F", "Next · previous filter: all, routines, tasks, one routine"),
         ("Esc", "From Needs a look back to the days"),
         ("T  ·  W", "On a stuck task: tomorrow · keep it a week"),
+        ("Space  ·  E  ·  D", "On a routine: pause · edit · delete"),
     ]),
     ("In a form", [
         ("Tab", "Next field   ← →  change a choice"),

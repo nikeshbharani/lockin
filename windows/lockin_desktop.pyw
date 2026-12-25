@@ -28,7 +28,7 @@ for p in (HERE, HERE.parent / "shared"):
 from lockin_core import PRIORITIES, DayEntry, DayRecord, Routine, Store, Task  # noqa: E402
 from lockin_core import History as UndoHistory  # noqa: E402
 from lockin_dates import day_name, upcoming_heading  # noqa: E402
-from lockin_insights import (WEEKS, Insights, day_text, keep_for_now, month_marks, trend_text,  # noqa: E402
+from lockin_insights import (HEALTH_DAYS, WEEKS, Insights, change_stamp, day_text, keep_for_now, month_marks, trend_text,  # noqa: E402
                              visible_weeks)
 from lockin_db import Damaged, NewerVersion, StorageError  # noqa: E402
 from lockin_sheets import Confirm, DoneBack, Editor, Popover, Settings, Sheet, Shortcuts  # noqa: E402
@@ -41,7 +41,7 @@ from lockin_widgets import THEMES, Art, Fonts, Segmented, clip, draw_switch, mix
 
 @dataclass
 class Row:
-    kind: str                # task, later, entry, routine, stuck | head, note, stats, empty | filters, heat, facts
+    kind: str                # task, later, entry, routine, stuck, health | head, note, stats, empty | filters, heat, facts
     item: object = None
     text: str = ""
     right: str = ""
@@ -55,7 +55,7 @@ class Row:
 
     @property
     def selectable(self) -> bool:
-        return self.kind in ("task", "later", "entry", "routine", "stuck")
+        return self.kind in ("task", "later", "entry", "routine", "stuck", "health")
 
 
 TABS = [("today", "Today"), ("routines", "Routines"), ("insights", "Insights")]
@@ -502,11 +502,11 @@ class App:
         self.tabs.set(v)
         self.scroll = self.target = 0
         self.hover = None
-        if opening:  # on the first stuck task if there is one, or else on today
+        if opening:  # on the first stuck task or weak routine if there is one, or else on today
             self.ins_cursor = self.ins_right = None
             self.kb = False
         self.render()
-        if opening and self.insights_data().stuck:
+        if opening and self.insights_data().needs_look:
             self.list_first()
 
     def toggle_view(self, v):
@@ -626,12 +626,11 @@ class App:
             facts.append(("Past year", f"{f.total} done" + (f" on {f.active_days} day{'s' * (f.active_days != 1)}"
                                                               if f.total else "")))
             rows.append(Row("facts", item=facts))
-            rows.append(Row("head", text="Needs a look",
-                            right=f"{len(ins.stuck)} stuck task{'s' * (len(ins.stuck) != 1)}" if ins.stuck else ""))
-            if not ins.stuck:
-                rows.append(Row("note", text="Nothing right now. Tasks open 3 days past their date, or moved 3 times,"
-                                             " show up here."))
+            rows.append(Row("head", text="Needs a look", right=ins.look_text() or "nothing right now"))
             rows += [Row("stuck", st) for st in ins.stuck]
+            if ins.health:
+                rows.append(Row("head", text="Routines", right=f"last {HEALTH_DAYS} due days, weakest first"))
+                rows += [Row("health", h) for h in ins.health]
         else:
             rs = self.store.sorted_routines()  # pausing one doesn't move it
             if not rs:
@@ -650,11 +649,9 @@ class App:
     def insights_data(self, today: date | None = None) -> Insights:
         """Read once per change, not on every hover."""
         today = today or date.today()
-        st = self.store
-        stamp = (st.log.stamp(), today, hash(tuple((t.id, t.title, t.done, t.date, t.priority) for t in st.tasks)),
-                 hash(tuple((r.id, r.title, r.time, r.priority) for r in st.routines)), str(st.settings.get("kept")))
+        stamp = change_stamp(self.store, today)
         if not self._ins or self._ins[0] != stamp:
-            self._ins = (stamp, Insights(st, today))
+            self._ins = (stamp, Insights(self.store, today))
         return self._ins[1]
 
     def ins_day(self) -> date:
@@ -683,7 +680,7 @@ class App:
         self.popover = Popover(self, x0 + self.cv.winfo_x(), y, items)
 
     def list_first(self, n=0):
-        """A stuck task picked (the first, unless told): when Insights opens, and off the top or bottom of the days."""
+        """An item of the list picked (the first, unless told): when Insights opens, and off the top or bottom of the days."""
         self.kb, self.sel["insights"] = True, n
         self.render_list()
         self.ensure_visible()
@@ -1316,6 +1313,38 @@ class App:
         row.hit = hits
         return h
 
+    def draw_health(self, row, y, tag, state, zone):
+        """How a routine is holding up: its share in large, and what its days suggest if it's weak. Pause on the
+        right; the rest edits it."""
+        h = row.item
+        r: Routine = h.routine
+        p, f, cv = self.p, ui.f, self.cv
+        x0, x1 = self.mx, self.W - self.mx
+        fill = self.card_fill(state)
+        bw = f.small_b.measure("Pause") + px(20)
+        bx1 = x1 - px(12)
+        bx0 = bx1 - bw
+        tx = x0 + px(70)
+        _, _, days = h.text().partition(" · ")
+        lines = [(r.title, f.body, p.text), ([(r.describe().replace(" (reminder)", ""), p.muted)], f.small, p.muted),
+                 ([(days, p.muted)], f.small, p.muted)]
+        if h.hint:
+            lines.append((h.hint, f.small, p.med))
+        th = self.text_block(tx, y, bx0 - px(8) - tx, lines, tag)
+        ch = max(px(62), th + px(26))
+        cv.move(tag, 0, (ch - th) / 2)
+        self.card(y, y + ch, state, tag)
+        cy = y + ch / 2
+        big = "New" if h.rate is None else f"{h.rate}%"
+        cv.create_text(x0 + px(38), cy - vc(f.bold), text=big, font=f.bold, tags=tag,
+                       fill=p.muted if h.rate is None else p.high if h.weak else p.text)
+        if zone == "pause":
+            rrect(cv, bx0, cy - px(14), bx1, cy + px(14), px(8), mix(fill, p.text, .08), fill, tags=tag)
+        cv.create_text((bx0 + bx1) / 2, cy - vc(f.small_b), text="Pause", font=f.small_b,
+                       fill=p.text if zone == "pause" else p.muted, tags=tag)
+        row.hit = {"pause": (bx0, bx1)}
+        return ch
+
     def draw_facts(self, row, y, tag, state, zone):
         p, f, cv = self.p, ui.f, self.cv
         x0, x1 = self.mx, self.W - self.mx
@@ -1375,6 +1404,9 @@ class App:
                 if bx0 <= x < bx1:
                     return key
             return "check" if x < x0 + px(56) else "body"
+        if row.kind == "health":
+            bx0, bx1 = (row.hit or {}).get("pause", (0, 0))
+            return "pause" if bx0 <= x < bx1 else "body"
         if row.kind == "filters" and row.hit:
             return next((f"chip:{k}" for k, (hx0, hy0, hx1, hy1) in row.hit["chips"].items()
                          if hx0 <= x < hx1 and hy0 <= y < hy1), None)
@@ -1463,6 +1495,11 @@ class App:
                 self.keep(t)
             elif zone == "body":
                 self.edit(t)
+        elif row.kind == "health":
+            if zone == "pause":
+                self.toggle_routine(row.item.routine)
+            elif zone == "body":
+                self.edit(row.item.routine)
         elif row.kind == "filters" and zone:
             if zone == "chip:menu":
                 self.ins_menu(row)
@@ -1517,7 +1554,8 @@ class App:
             items = [("Mark done", lambda: self.toggle(t), None), ("Tomorrow", lambda: self.tomorrow(t), None),
                      ("Edit…", lambda: self.edit(t), None), ("Keep it a week", lambda: self.keep(t), None),
                      ("Drop", lambda: self.delete_task(t), p.high)]
-        elif row.kind == "routine":
+        elif row.kind in ("routine", "health"):
+            it = it.routine if row.kind == "health" else it
             items = [("Edit…", lambda: self.edit(it), None),
                      ("Resume" if not it.active else "Pause", lambda: self.toggle_routine(it), None),
                      ("Delete…", lambda: self.ask_delete_routine(it), p.high)]
@@ -1613,13 +1651,24 @@ class App:
                 act(picked)
                 self.ensure_visible()
                 return "break"
+        if cur and cur.kind == "health" and self.kb and self.view == "insights":  # a routine picked
+            act = {" ": self.toggle_routine, "x": self.toggle_routine, "e": self.edit,
+                   "d": self.ask_delete_routine}.get(ch) or {"Return": self.edit, "KP_Enter": self.edit,
+                                                             "Delete": self.ask_delete_routine}.get(ks)
+            if act:
+                act(cur.item.routine)
+                self.ensure_visible()
+                return "break"
+            if ch == "w":  # it would keep a stuck task, one row up: don't open the widget by surprise
+                self.flash("Keep it is for stuck tasks")
+                return "break"
         if self.view == "insights" and not ctrl:
             # Two areas take the arrows, one at a time. The days: ↑↓ a day (up and down a week's column, as it
             # looks), ←→ a week. ↑↓ go round one loop: down the column, off its bottom into Needs a look, off the
             # list's bottom back to the column's top (and the other way with ↑).
             ins = self.insights_data()
             up, down = ks == "Up" or ch == "k", ks == "Down" or ch == "j"
-            if self.kb and cur is not None and cur.kind == "stuck" and (up or down):
+            if self.kb and cur is not None and (up or down):
                 i, n = self.sel["insights"], len(self.selectable())
                 if (up and i == 0) or (down and i == n - 1):
                     self.kb = False  # off the list: up to the day picked, or round to the top of its week
@@ -1642,9 +1691,9 @@ class App:
                     self.ins_move(-1)
                 elif down and d < bottom:
                     self.ins_move(1)
-                elif ins.stuck:  # off the column: round into the list, at its last or first
-                    self.list_first(len(ins.stuck) - 1 if up else 0)
-                else:  # nothing stuck: round the column itself
+                elif ins.listed:  # off the column: round into the list, at its last or first
+                    self.list_first(len(ins.listed) - 1 if up else 0)
+                else:  # nothing listed: round the column itself
                     self.ins_move(to=bottom if up else monday)
                 return "break"
             step = {"Left": -7, "Right": 7, "Prior": -28, "Next": 28}.get(ks)
