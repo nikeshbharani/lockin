@@ -181,6 +181,29 @@ class Doing(Goals):
         b.keys("1", "j", pause=0.6)
         self.assertEqual(self.on_today(), [("one", "2026-12-14")])
 
+    def test_put_off_to_a_later_day(self):
+        b = self.goal("one", "two")
+        b.keys("1", "e", "Down", "Down", "C-u", pause=0.2)
+        b.type("+3")
+        b.keys("Enter", "3", "Home", "Space", pause=0.4)
+        self.assertIn("It comes Thu 17 Dec", b.screen())  # not before its day, as in Upcoming
+        self.assertEqual(self.on_today(), [("one", "2026-12-17")])
+        b.keys("l", "d", pause=0.4)
+        self.assertIn("off Today until tomorrow", b.screen())
+        b.keys("u", pause=0.4)
+        self.assertEqual(self.on_today(), [("one", "2026-12-17")])
+
+    def test_reopened_after_its_goal_was_deleted(self):
+        b = self.goal("one", "two")
+        b.keys("Up", "Space", "Escape", "d", "y", "h", pause=0.35)
+        self.assertIn("◎ Learn Rust", self.line(b, "] !!  one"))
+        b.keys("Space", "y", "Escape", "1", pause=0.4)
+        self.assertIn("[ ] !!  one", b.screen())       # on Today again, as an ordinary task
+        self.assertNotIn("Learn Rust", b.screen())
+        b.keys("Space", pause=0.4)
+        self.assertIn("All done for today", b.screen())
+        self.assertHealthy(b)
+
     def test_history_and_commands_name_the_goal(self):
         b = self.goal("one", "two")
         b.keys("Up", "Space", "h", pause=0.4)

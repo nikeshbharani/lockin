@@ -392,8 +392,7 @@ class App:
         elif ch in ("e", "\n", "\r", curses.KEY_ENTER):
             self.edit(cur)
         elif ch in ("d", curses.KEY_DC):
-            self.do(f"delete “{cur.title}”", lambda: self.store.delete_task(cur.id))
-            self.msg = f"Deleted “{cur.title}”  (u to undo)"
+            self.delete(cur)
         elif ch == "p":
             self.do(f"priority of “{cur.title}”",
                     lambda: self.store.update_task(cur.id, priority=cur.priority % 3 + 1))
@@ -792,9 +791,7 @@ class App:
             self.edit(cur)
         elif ch in ("d", curses.KEY_DC):
             if self.tab == 0:
-                self.do(f"delete “{cur.title}”", lambda: self.store.delete_task(cur.id))
-                self.msg = f"Deleted “{cur.title}”  (u to undo)" if cur.done or cur.goal_id not in self.names else \
-                    f"“{cur.title}” is off Today until tomorrow: delete it in Goals to drop it  (u to undo)"
+                self.delete(cur)
             else:
                 self.confirm = (f"Delete routine “{cur.title}” (and its unfinished task today)?",
                                 lambda: self.delete_routine(cur))
@@ -838,6 +835,13 @@ class App:
                             lambda: self.delete_routine(r))
         else:
             self.edit(r)
+
+    def delete(self, t: Task) -> None:
+        """From Today or Upcoming. A goal's step only goes for the day: the goal still has it."""
+        step = not t.done and any(g.id == t.goal_id for g in self.store.goals)
+        self.do(f"delete “{t.title}”", lambda: self.store.delete_task(t.id))
+        self.msg = f"“{t.title}” is off Today until tomorrow: delete it in Goals to drop it  (u to undo)" if step else \
+            f"Deleted “{t.title}”  (u to undo)"
 
     def delete_routine(self, r: Routine) -> None:
         self.do(f"delete routine “{r.title}”", lambda: self.store.delete_routine(r.id))

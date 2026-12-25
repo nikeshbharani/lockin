@@ -312,9 +312,9 @@ def cannot_tick(v: GoalView, s: Goal, tasks: list) -> str:
     now = v.current(v.root[s.id])
     if now is not s:
         return f"Its turn comes after “{now.title}”"
-    if v.task(s) is not None:
-        return ""
     due = v.due(s)
+    if v.task(s) is not None and due <= v.today:
+        return ""
     return f"It comes {_day_word(due, v.today)}" if due > v.today else "You took it off Today: it's back tomorrow"
 
 
@@ -356,6 +356,8 @@ class GoalEdits:
         if not self.goals and not any(t.goal_id and not t.done for t in self.tasks):
             return False
         v = self.goal_view(today)
+        if v.open.keys() - v.root.keys():
+            return True
         for goal in v.goals:
             s = v.current(goal)
             if s is not None and v.task(s) is None and v.comes(s):
@@ -364,12 +366,12 @@ class GoalEdits:
 
     @staticmethod
     def _out_of_turn(v: GoalView):
-        """Open goal tasks that shouldn't be on the board: not their step's turn (one before it was reopened, or the
-        steps were changed), or the step is gone."""
+        """Open goal tasks that shouldn't be on the board: it isn't their step's turn (one before it was reopened, or
+        the steps were changed)."""
         for step_id, tasks in v.open.items():
-            goal = v.root.get(step_id)
-            now = v.current(goal) if goal else None
-            yield from tasks if now is None or now.id != step_id else tasks[1:]
+            if step_id in v.root:
+                now = v.current(v.root[step_id])
+                yield from tasks if now is None or now.id != step_id else tasks[1:]
 
     @staticmethod
     def _completed(v: GoalView, g: Goal) -> str | None:
@@ -382,7 +384,11 @@ class GoalEdits:
         it already is, so it runs after every change."""
         if not self._goals_need_work(today):
             return False
-        self._withdraw([t.id for t in self._out_of_turn(self.goal_view(today))], "goal changed")
+        v = self.goal_view(today)
+        for t in self.tasks:
+            if t.goal_id and not t.done and t.goal_id not in v.root:
+                t.goal_id = None  # reopened after its step was deleted: an ordinary task from now on
+        self._withdraw([t.id for t in self._out_of_turn(v)], "goal changed")
         v = self.goal_view(today)
         for goal in v.goals:
             s = v.current(goal)
@@ -542,4 +548,5 @@ class GoalEdits:
         """A goal or a step, with everything under it. What was done stays in History."""
         with self._planning(gid) as v:
             gone = {g.id for g in v.under(gid)}
+            self._withdraw([t.id for i in gone for t in v.open.get(i, [])], "goal deleted")
             self.goals = [g for g in self.goals if g.id not in gone]

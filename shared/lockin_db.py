@@ -142,7 +142,7 @@ SETTINGS_QUIET = {"widget_pos"}  # where the Windows widget was dragged to: not 
 # tasks leaving the board that aren't deletions (kept in tasks.off_board): missed (recorded when the day closed),
 # replaced by today's copy before recording began, tidied 30 days after being done
 QUIET_DROPS = {"missed", "replaced", "cleanup"}
-# the other reasons ("routine paused", "routine changed", "routine deleted", "goal changed") are recorded on the "deleted" event
+# the other reasons ("routine paused", "routine changed", "routine deleted", "goal changed", "goal deleted") are recorded on the "deleted" event
 
 
 def now_iso() -> str:
@@ -590,7 +590,7 @@ class HistoryLog:
             ON CONFLICT(id) DO UPDATE SET title = excluded.title, notes = excluded.notes,
                 priority = excluded.priority, date = excluded.date, time = excluded.time,
                 remind = excluded.remind, kind = excluded.kind, routine_id = excluded.routine_id,
-                reminded = excluded.reminded""",
+                goal_id = excluded.goal_id, reminded = excluded.reminded""",
                    (t["id"], t["title"], t.get("notes") or "", t.get("priority"), t.get("date"), t.get("time"),
                     int(bool(t.get("remind"))), task_kind(t), t.get("routine_id"), t.get("goal_id"),
                     local_iso(t.get("created")) or now_iso(), created_via, int(bool(t.get("reminded")))))

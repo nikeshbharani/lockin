@@ -238,6 +238,24 @@ class Doing(Goals):
         self.key("Escape")
         self.assertIn("3 days behind", self.drawn("Learn Rust"))  # put off
 
+    def test_put_off_and_reopened(self):
+        self.goal("one", "two")
+        self.app.store.update_task(self.app.store.tasks[0].id, date="2026-12-17")
+        self.app.render()
+        self.click("one", "check")
+        self.assertIn("It comes Thu 17 Dec", self.app.msg)
+        self.app.store.update_task(self.app.store.tasks[0].id, date="2026-12-14")
+        self.app.render()
+        self.click("one", "check")
+        self.app.store.delete_goal(self.app.goal_in)
+        self.app.set_view("history")
+        self.click("one")
+        self.key("Return")                            # Reopen
+        self.app.set_view("today")
+        self.assertEqual(self.titles(), ["one"])      # an ordinary task now
+        self.go(1)
+        self.assertEqual(self.titles(), ["one"])
+
     def test_a_reminder(self):
         self.goal(self.step("call", time="12:01", remind=True))
         self.tick()

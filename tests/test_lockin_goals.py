@@ -17,7 +17,7 @@ import lockin_goals
 from lockin_core import History, Store
 from lockin_insights import Insights
 from lockin_db import SCHEMA, SCHEMA_VERSION
-from lockin_goals import MAX_LEVELS, pace_text, step_text
+from lockin_goals import MAX_LEVELS, cannot_tick, pace_text, step_text
 from tests import close_databases
 
 MON = real_date(2026, 12, 7)
@@ -571,6 +571,128 @@ class Saved(Clock):
                 v = st.goal_view()
                 [v.progress(g) for g in v.goals]
         db.close()
+
+
+class MixedWithTheRest(Clock):
+    """Goals' steps in History, Upcoming and after their goal has gone."""
+
+    def test_reopened_after_the_step_or_goal_was_deleted(self):
+        for whole in (False, True):
+            with self.subTest(whole=whole):
+                g, (one, _) = self.goal("one", "two")
+                self.tick("one")
+                t = next(t for t in self.st.tasks if t.title == "one" and t.done and t.goal_id)
+                self.st.delete_goal(g.id if whole else one.id)
+                self.st.toggle(t.id)
+                self.assertEqual((t.done, t.goal_id), (False, None))  # an ordinary task now
+                self.assertIn(t.id, [x.id for x in Store(self.path).tasks if x.goal_id is None])
+                self.st.delete_task(t.id)
+
+    def test_put_off_it_cannot_be_ticked_early(self):
+        _, (one, _) = self.goal("one", "two")
+        self.st.update_task(self.st.tasks[0].id, date=day(3))
+        v = self.st.goal_view()
+        self.assertEqual(cannot_tick(v, v.by_id[one.id], self.st.tasks), "It comes Thu 10 Dec")
+        self.go(3)
+        v = self.st.goal_view()
+        self.assertEqual(cannot_tick(v, v.by_id[one.id], self.st.tasks), "")
+
+    def test_an_older_step_reopened_from_history(self):
+        self.goal("one", "two", "three")
+        for n, title in enumerate(("one", "two")):
+            self.go(n)
+            self.tick(title)
+        self.go(2)
+        self.st.toggle(next(t.id for t in self.st.tasks if t.title == "one"))
+        self.assertEqual(self.today(), ["one"])        # it holds the rest up again
+        self.tick("one")
+        self.assertEqual([(t.title, t.date) for t in self.st.tasks if not t.done], [("three", day(2))])
+
+    def test_a_carried_line_of_history_marked_done(self):
+        self.goal("one", "two")
+        self.go(3)
+        rec = next(r for r in self.st.history() if r.day == MON + timedelta(days=1))
+        self.st.mark_entry_done(rec.entries[0], rec.day)
+        self.assertEqual([(t.title, t.date) for t in self.st.tasks if not t.done], [("two", day(1))])
+
+    def test_undo_after_another_lockin_unticked_it(self):
+        t = self.st.add_task("x")
+        self.st.toggle(t.id)
+        self.go(1)
+        self.undo.do("earlier", lambda: self.st.update_task(t.id, done_on=day(0)))
+        self.undo.do("later", lambda: self.st.update_task(t.id, done_on=day(1)))
+        other = Store(self.path)
+        other.toggle(t.id)
+        self.undo.undo()
+        t = next(x for x in self.st.tasks if x.id == t.id)
+        self.assertEqual((t.done, t.done_on), (False, None))
+
+
+class TwoLockINs(Clock):
+    """Two copies of LockIN change the same data in turns, often without having seen the other's last change."""
+
+    def test_random(self):
+        first = int(os.environ.get("LOCKIN_SEED", 0))
+        for seed in range(first, first + int(os.environ.get("LOCKIN_RUNS", 10))):
+            with self.subTest(seed=seed):
+                self.now, rnd = MON, random.Random(seed)
+                self.path = Path(self.dir.name) / f"two{seed}" / "lockin.db"
+                apps = [(s, History(s)) for s in (Store(self.path, source="tui"), Store(self.path, source="desktop"))]
+                for st, _ in apps:
+                    st.refresh_day()
+                for i in range(90):
+                    st, undo = rnd.choice(apps)
+                    if rnd.random() < .6:
+                        st.reload_if_changed()
+                    self.change(st, undo, rnd, i, apps)
+                    self.check(st)
+
+    def change(self, st, undo, rnd, i, apps):
+        some = lambda xs: rnd.choice(xs) if xs else None
+        g, t = some(st.goals), some(st.tasks)
+        soon = (self.now + timedelta(days=rnd.randrange(1, 5))).isoformat()
+        kw = rnd.choice([{}, {}, {}, {"repeat": "daily", "times": 2}, {"start": soon},
+                         {"repeat": "days", "days": [rnd.randrange(7)], "times": 2}])
+
+        def history():
+            lines = [(r.day, e) for r in st.history() if not r.today for e in r.entries if e.outcome != "done"]
+            if lines:
+                day_, e = rnd.choice(lines)
+                st.mark_entry_done(e, day_)
+        do = {"goal": lambda: st.add_goal(f"g{i}"), "step": lambda: g and st.add_step(g.id, f"s{i}", **kw),
+              "tick": lambda: t and st.toggle(t.id), "history": history,
+              "delete": lambda: g and rnd.random() < .5 and st.delete_goal(g.id), "drop": lambda: t and st.delete_task(t.id),
+              "move": lambda: g and st.move_goal(g.id, rnd.choice([-1, 1])), "task": lambda: st.add_task(f"t{i}"),
+              "routine": lambda: rnd.random() < .3 and st.add_routine(f"r{i}"),
+              "edit": lambda: g and g.parent_id and st.update_goal(g.id, title=f"e{i}", **kw),
+              "later": lambda: t and not t.done and st.update_task(t.id, date=soon)}
+        act = rnd.choice(list(do) + ["step", "step", "tick", "tick", "tick", "day", "undo", "redo"])
+        if act == "day":
+            self.now += timedelta(days=rnd.choice([1, 1, 2, 9]))
+            for s, u in apps:
+                u.clear()
+                s.refresh_day()
+        elif act in ("undo", "redo"):
+            getattr(undo, act)()
+        else:
+            try:
+                undo.do(act, do[act])
+            except ValueError:
+                pass
+
+    def check(self, st):
+        saved = Store(self.path)
+        st.reload_if_changed()
+        self.assertEqual(st._state(), saved._state())
+        self.assertFalse(saved._goals_need_work(self.now))
+        v, ins = saved.goal_view(), Insights(saved, self.now)
+        for g in v.goals:
+            mine = [t for s in v.steps(g.id) for t in v.open.get(s.id, [])]
+            self.assertLessEqual(len(mine), 1)
+            pace_text(g, v.progress(g), self.now), ins.goal_facts(f"goal:{g.id}"), [step_text(v, s) for s in v.under(g.id)[1:]]
+        twice = "SELECT 1 FROM task_days WHERE task_id IS NOT NULL GROUP BY day, task_id HAVING count(*) > 1"
+        self.assertEqual(saved.log.connect().execute(twice).fetchall(), [])
+        saved.log.close()
 
 
 class AnyOrder(Clock):

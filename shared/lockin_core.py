@@ -839,6 +839,8 @@ class History:
                     for k in new:
                         if old[k] != new[k]:
                             setattr(found, k, getattr(fresh, k))
+                    if kind == "tasks" and not found.done:
+                        found.done_on = None  # (another process had unticked it since)
                 else:                                # another process deleted or restored it meanwhile
                     continue
                 applied = True
