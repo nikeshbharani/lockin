@@ -1217,9 +1217,14 @@ class App:
                     break
                 lv = days[(d - ins.start).days].level
                 fill = colours[0 if lv is None else lv + 1]
-                ring = p.accent if d == cursor else None
-                img = ui.art.square(cell, radius, fill, p.surf, ring, max(1.5, ui.S * 2) if ring else 0)
-                cv.create_image(gx + (w - first) * pitch, gy + wd * pitch, image=img, anchor="nw", tags=tag)
+                x, cy = gx + (w - first) * pitch, gy + wd * pitch
+                if d == cursor:  # a ring in the gap around it, so the square keeps its size and colour
+                    rw = px(2)
+                    ring = p.muted if self.kb and ins.listed else p.accent  # grey while the list has the arrow keys
+                    img = ui.art.square(cell + 2 * rw, radius + rw, fill, p.surf, ring, rw)
+                    cv.create_image(x - rw, cy - rw, image=img, anchor="nw", tags=tag)
+                else:
+                    cv.create_image(x, cy, image=ui.art.square(cell, radius, fill, p.surf), anchor="nw", tags=tag)
         grid_bottom = gy + 7 * pitch - gap
         arrows = {}
         if first > 0:
@@ -1508,6 +1513,7 @@ class App:
         elif row.kind == "heat" and zone:
             if zone.startswith("day:"):
                 self.ins_cursor = date.fromisoformat(zone[4:])
+                self.kb = False  # the days have the arrow keys now
                 self.render_list()
             else:  # ‹ ›: a screenful of weeks
                 gx, gy, pitch, cell, first, shown = row.hit["grid"]

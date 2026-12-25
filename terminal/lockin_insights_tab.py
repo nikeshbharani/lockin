@@ -315,9 +315,12 @@ class InsightsTab:
                 if d > today:
                     break
                 glyph, attr = heat_cell(days[(d - ins.start).days].level)
-                if d == cursor:  # the day the line below tells about: its shade is in that line
-                    glyph, attr = "▣", (cp(Colors.DIM) if self.sel is not None else cp(Colors.ACCENT)) | curses.A_BOLD
-                put(scr, y + wd, x0 + (w - first) * CELL_W, glyph, attr)
+                x = x0 + (w - first) * CELL_W
+                put(scr, y + wd, x, glyph, attr)
+                if d == cursor:  # in the gaps on either side, so the square keeps its own colour
+                    mark = (cp(Colors.DIM) if self.sel is not None else cp(Colors.ACCENT)) | curses.A_BOLD
+                    put(scr, y + wd, x - 1, "[", mark)
+                    put(scr, y + wd, x + 1, "]", mark)
         if first > 0:
             put(scr, y + 3, x0 - 2, "‹", cp(Colors.DIM))  # more to the left
         return y + 7

@@ -1,4 +1,6 @@
 """End to end: the Insights tab. Run: python3 -m unittest tests.e2e_insights"""
+import re
+
 from tests.terminal_driver import E2E, day_after
 
 
@@ -53,6 +55,28 @@ class Insights(E2E):
         self.assertIn("Streak     1 day · longest 1", screen)  # Tuesday broke it
         self.assertIn("This week  3 of 8 done", screen)  # 2 due on each of Mon to Thu
         self.assertHealthy(b)
+
+    def under_cursor(self, b) -> tuple[str, str]:
+        """(the brackets' colour, the square's) of the day picked, as 256-colour numbers."""
+        raw = b.tmux("capture-pane", "-p", "-e", "-t", b.session).replace("\x1b[", "<")
+        m = re.search(r"38;5;(\d+)m\[(?:<[\d;]*m)*<[\d;]*38;5;(\d+)m■(?:<[\d;]*m)*\]", raw)
+        self.assertIsNotNone(m, b.screen())
+        return m.groups()
+
+    def test_the_picked_day_keeps_its_colour(self):
+        b = self.open(cols=120, rows=30)
+        b.keys("3", "Up", pause=0.3)
+        self.assertEqual(self.under_cursor(b), ("141", "77"))   # Wed, all done: bright green, in purple brackets
+        b.keys("Up", pause=0.2)
+        self.assertEqual(self.under_cursor(b), ("141", "239"))  # Tue, nothing done: grey
+        b.keys("Up", pause=0.2)
+        monday = self.under_cursor(b)
+        self.assertEqual(monday, ("141", "28"))                 # Mon, half done
+        b.keys("Up", pause=0.2)                                 # round into the list
+        self.assertIn("Gym", b.selected())
+        self.assertEqual(self.under_cursor(b), ("244", "28"))   # the brackets go grey, the square doesn't
+        b.keys("Escape", "Home", pause=0.2)                     # the first column has room for them too
+        self.assertEqual(self.under_cursor(b)[0], "141")
 
     def test_filters(self):
         b = self.open(cols=120, rows=30)
