@@ -203,6 +203,46 @@ class Doing(Goals):
         self.assertEqual(self.home.sql("SELECT time, remind FROM tasks"), [("09:00", 1)])
 
 
+class InInsights(Goals):
+    def test_filter_by_goal(self):
+        b = self.goal("one", "two", "three")
+        b.keys("Up", "Up", "Space", "Escape", "a", pause=0.3)
+        b.type("Run 10K")
+        b.keys("Enter", pause=0.4)
+        self.step(b, "run")
+        self.home.lockin("routine", "Gym", "--daily")
+        self.day(3)
+        b.keys("4", pause=0.7)
+        self.assertIn("Show   All   Routines   Tasks   Goals   one routine or goal", b.screen())
+        b.keys("Escape", "f", "f", "f", pause=0.2)      # Goals
+        self.assertIn("Goals      2 in progress · 2 behind", b.screen())
+        self.assertIn("Learn Rust  1 of 3 · 2 days behind", b.screen())
+        self.assertIn("Run 10K  0 of 1 · 3 days behind", b.screen())
+        self.assertIn("Today · 0 of 2 so far · open: run, two", b.screen())
+        b.keys("f", pause=0.2)
+        self.assertIn("⟳ Gym  1/1", b.screen())
+        b.keys("f", pause=0.2)
+        self.assertIn("◎ Learn Rust  1/2", b.screen())
+        self.assertIn("Goal       1 of 3 steps · 2 days behind", b.screen())
+        self.assertIn("Finish     Thu 17 Dec, doing each step on its day from now", b.screen())
+        b.keys("Up", "Up", "Up", pause=0.2)
+        self.assertIn("Mon 14 Dec · 1 of 1 done", b.screen())  # only its own
+        for cols, rows in ((60, 24), (30, 14), (24, 9), (100, 34)):
+            b.resize(cols, rows)
+            b.keys("f", "F", pause=0.1)
+        self.assertHealthy(b)
+        b.keys("3", "Escape", "Home", "d", "y", pause=0.4)  # that goal is gone: back to All
+        b.keys("4", "Escape", pause=0.4)
+        self.assertIn("0 of 2 so far", b.screen())
+        self.assertNotIn("Learn Rust", b.screen())
+
+    def test_no_goals_no_filter(self):
+        b = self.open(cols=100, rows=30)
+        b.keys("4", pause=0.4)
+        self.assertNotIn("one routine or goal", b.screen())
+        self.assertIn("Show   All   Routines   Tasks", b.screen())
+
+
 class Odd(Goals):
     """Things that happen rarely, or to people with unusual lists. (The Windows app has the same tests.)"""
 

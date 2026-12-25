@@ -180,6 +180,7 @@ class InsightsTab:
         # The squares and the day line stay put; what's under them scrolls when it doesn't all fit, following
         # the item picked in the list. Blank lines go first when the window is short.
         lines: list[tuple] = [("totals",), ("gap",)]
+        lines += [("goal", *fact) for fact in ins.goal_facts(self.key)]
         lines.append(("stat", "Streak", f"{plural(f.streak, 'day')} · longest {f.longest}"))
         if f.rate is not None:
             trend = trend_text(f)
@@ -233,6 +234,14 @@ class InsightsTab:
             elif ln[0] == "stat":
                 put(scr, y, 2, ln[1], cp(Colors.DIM))
                 put(scr, y, 13, fit(ln[2], max(0, W - 15)))
+            elif ln[0] == "goal":
+                _, label, title, text, late = ln
+                put(scr, y, 2, label, cp(Colors.DIM))
+                room = W - 15
+                title = fit(title, max(8, room - vlen(text) - 2)) if title else ""
+                put(scr, y, 13, title)
+                x = 13 + vlen(title) + 2 * bool(title)
+                put(scr, y, x, fit(text, max(0, W - 2 - x)), cp(Colors.HIGH) if late else cp(Colors.DIM) if title else 0)
             elif ln[0] == "head":
                 put(scr, y, 2, ln[1], cp(Colors.ACCENT) | curses.A_BOLD)
                 put(scr, y, 2 + len(ln[1]), fit(f" · {ln[2]}", max(0, W - 4 - len(ln[1]))), cp(Colors.DIM))
@@ -278,17 +287,20 @@ class InsightsTab:
         put(scr, y, x_text, fit(text, max(0, W - 5 - x_text)), sel if selected else cp(Colors.HIGH if h.weak else Colors.DIM))
 
     def draw_filters(self, scr, y: int, W: int, fs: list[tuple[str, str]]) -> None:
-        """Show  All  Routines  Tasks  ⟳ Gym 1/3. One routine at a time: f goes through them after Tasks."""
-        routines = fs[3:]
-        chips = [(k, label) for k, label in fs[:3]]
-        if self.key.startswith("routine:"):
-            i = [k for k, _ in routines].index(self.key)
-            chips.append((self.key, f"⟳ {dict(fs)[self.key]}  {i + 1}/{len(routines)}"))
-        elif routines:
-            chips.append(("", "⟳ one routine"))
+        """Show  All  Routines  Tasks  Goals  ⟳ Gym 1/3. f goes on to one routine, then one goal, at a time."""
+        chips = [f for f in fs if ":" not in f[0]]
+        what = self.key.partition(":")[0]
+        ones = {w: [k for k, _ in fs if k.startswith(w + ":")] for w in ("routine", "goal")}
+        if ":" in self.key:
+            mark = "⟳" if what == "routine" else "◎"
+            chips.append((self.key, f"{mark} {dict(fs)[self.key]}  {ones[what].index(self.key) + 1}/{len(ones[what])}"))
+        elif len(fs) > len(chips):
+            chips.append(("", "one " + " or ".join(w for w in ("routine", "goal") if ones[w])))
         x = 2
         put(scr, y, x, "Show", cp(Colors.DIM))
         x += 6
+        if ":" in self.key and x + sum(vlen(label) + 3 for _, label in chips) > W:
+            chips = chips[-1:]  # no room for them all: the one picked matters
         for k, label in chips:
             text = f" {label} "
             room = W - 2 - x

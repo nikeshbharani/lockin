@@ -146,6 +146,29 @@ class Filters(Base):
         keys = [label for _, label in self.insights().filters()]
         self.assertEqual(keys, ["All", "Routines", "Tasks", "Gym", "Stretch"])
 
+    def test_goals_and_one_goal(self):
+        st = self.store
+        a, b = st.add_goal("Learn Rust"), st.add_goal("Run 10K")
+        book = st.add_step(a.id, "Book")
+        ch = st.add_step(book.id, "chapter 1")
+        gone = st.add_step(a.id, "gone")
+        run = st.add_step(b.id, "run")
+        for step, n, outcome in ((ch, 1, "done"), (gone, 2, "done"), (run, 1, "carried")):
+            self.put(ago(n), "x", outcome)
+            with st.log.transaction() as tx:
+                tx.execute("UPDATE tasks SET kind = 'goal', goal_id = ? WHERE id = (SELECT id FROM tasks ORDER BY rowid DESC"
+                           " LIMIT 1)", (step.id,))
+        st.delete_goal(gone.id)
+        ins = self.insights()
+        got = lambda k, n=1: (ins.day(k, ago(n)).done, ins.day(k, ago(n)).due)
+        self.assertEqual((got("goals"), got(f"goal:{a.id}"), got(f"goal:{b.id}")), ((1, 2), (1, 1), (0, 1)))
+        self.assertEqual(got(f"goal:{a.id}", 2), (1, 1))            # a step deleted since still counts for its goal
+        self.assertEqual((got("tasks"), got("all")), ((1, 2), (3, 6)))  # and none of them are one-off tasks
+        self.assertEqual([k for _, k in ins.filters()], ["All", "Routines", "Tasks", "Goals", "Learn Rust", "Run 10K"])
+
+    def test_no_goals_no_goals_filter(self):
+        self.assertNotIn("goals", dict(self.insights().filters()))
+
     def test_one_routine_is_done_or_not(self):
         ins = self.insights()
         self.assertEqual((ins.day("routine:r1", ago(1)).level, ins.day("routine:r2", ago(1)).level), (4, 0))

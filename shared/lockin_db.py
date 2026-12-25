@@ -911,13 +911,13 @@ class HistoryLog:
         return {r[0] for r in self.connect().execute("SELECT DISTINCT day FROM task_days WHERE outcome = 'done'"
                                                      " AND (? IS NULL OR task_id IS NOT ?)", (without, without))}
 
-    def done_times(self, since: str) -> list[tuple[str, str | None, str]]:
-        """(kind, routine_id, "HH:MM") for every task ticked on or after `since`, by the clock time it was ticked.
+    def done_times(self, since: str) -> list[tuple[str, str | None, str | None, str]]:
+        """(kind, routine_id, goal_id, "HH:MM") for every task ticked on or after `since`, by the clock time it was ticked.
         Tasks whose tick time isn't known (finished before the log began, or marked done on an earlier day) are
         left out, as are deleted ones."""
-        sql = ("SELECT kind, routine_id, done_at FROM tasks WHERE deleted_at IS NULL AND done_at >= ?"
+        sql = ("SELECT kind, routine_id, goal_id, done_at FROM tasks WHERE deleted_at IS NULL AND done_at >= ?"
                " AND length(done_at) > 10")
-        return [(r[0], r[1], r[2][11:16]) for r in self.connect().execute(sql, (since,))]
+        return [(r[0], r[1], r[2], r[3][11:16]) for r in self.connect().execute(sql, (since,))]
 
     def date_moves(self, task_ids: list[str]) -> dict[str, int]:
         """How many times each task's date was changed to a later one. Undoing a move takes it back off (and

@@ -15,6 +15,7 @@ import lockin_dates
 import lockin_db
 import lockin_goals
 from lockin_core import History, Store
+from lockin_insights import Insights
 from lockin_db import SCHEMA, SCHEMA_VERSION
 from lockin_goals import MAX_LEVELS, pace_text, step_text
 from tests import close_databases
@@ -670,6 +671,35 @@ class Words(Clock):
         self.assertEqual(self.step(run), "Mon, Wed · 1 of 3 times · overdue 1 day")
         self.st.delete_task(next(t.id for t in self.st.tasks if not t.done))
         self.assertEqual(self.step(run), "Mon, Wed · 1 of 3 times · off Today until tomorrow")
+
+    def test_what_insights_says(self):
+        """Insights with a goal picked: how far, and when it would be done."""
+        def says(key):
+            return [(label, title, text, late) for label, title, text, late in Insights(self.st, self.now).goal_facts(key)]
+        g, _ = self.goal("one", "two", "three")
+        key = f"goal:{g.id}"
+        self.assertEqual(says(key), [("Goal", "", "0 of 3 steps · on track", False),
+                                     ("Finish", "", "Wed 9 Dec, doing each step on its day from now", False)])
+        self.st.update_goal(g.id, deadline=day(4))
+        self.assertEqual(says(key)[1][2:], ("Wed 9 Dec · 2 days to spare", False))
+        self.go(3)
+        self.assertEqual(says(key), [("Goal", "", "0 of 3 steps · 3 days behind · due tomorrow", True),
+                                     ("Finish", "", "Thu 10 Dec · 1 day to spare", False)])   # by catching up
+        self.go(6)
+        self.assertEqual(says(key)[1][2:], ("Sun 13 Dec · 2 days too late", True))
+        b = self.st.add_goal("empty")
+        self.assertEqual(says(f"goal:{b.id}"), [("Goal", "", "no steps yet", False)])
+        self.assertEqual(says("goals"), [("Goals", "", "2 in progress · 1 behind", False),
+                                         ("", "Learn Rust", "0 of 3 · 6 days behind · 2 days past its deadline", True),
+                                         ("", "empty", "no steps yet", False)])
+        for t in ("one", "two", "three"):
+            self.tick(t)
+        self.assertEqual(says(key), [("Goal", "", "3 of 3 steps · done today", False), ("Took", "", "7 days", False)])
+        for n in range(7):
+            self.st.add_goal(f"g{n}")
+        self.assertEqual((says("goals")[0][2], len(says("goals")), says("goals")[-1][2]),
+                         ("8 in progress · 1 finished", 7, "and 3 more"))
+        self.assertEqual((says("all"), says("routine:x"), says("goal:gone")), ([], [], []))
 
     def test_the_goals_name_outlives_it(self):
         g, (one,) = self.goal("one")

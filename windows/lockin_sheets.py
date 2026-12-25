@@ -660,7 +660,7 @@ SHORTCUTS = [
         ("↑ ↓", "The day before · after, going round through Needs a look"),
         ("← →", "A week back · on  (PgUp/PgDn: 4 weeks)"),
         ("Home  ·  End", "The first day · today"),
-        ("F  ·  Shift+F", "Next · previous filter: all, routines, tasks, one routine"),
+        ("F  ·  Shift+F", "Next · previous filter: all, routines, tasks, goals, then one at a time"),
         ("Esc", "From Needs a look back to the days"),
         ("T  ·  W", "On a stuck task: tomorrow · keep it a week"),
         ("Space  ·  E  ·  D", "On a routine: pause · edit · delete"),

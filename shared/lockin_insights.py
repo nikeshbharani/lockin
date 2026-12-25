@@ -12,11 +12,15 @@ What counts:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+
+from lockin_dates import day_name
+from lockin_goals import pace_text
 
 WEEKS = 53  # how far back the grid goes: a year, in whole weeks (Monday first)
 DAY_NAMES_LONG = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
-KINDS = [("all", "All"), ("routines", "Routines"), ("tasks", "Tasks")]
+KINDS = [("all", "All"), ("routines", "Routines"), ("tasks", "Tasks"), ("goals", "Goals")]  # (Goals once there are any)
+MOST_GOALS = 5  # listed one by one under the Goals filter
 MIN_WEEKS_FOR_WEEKDAYS = 3  # each weekday needs this many days with something due before it's compared
 MIN_TIMES = 5               # finished tasks with a time before "half done by" is worked out
 STUCK_DAYS = 3              # a one-off task still open this many days after its date is stuck
@@ -82,11 +86,23 @@ def change_stamp(store, today: date) -> tuple:
     return (store.log.stamp(), today,
             hash(tuple((t.id, t.title, t.done, t.date, t.priority, t.time) for t in store.tasks)),
             hash(tuple((r.id, r.title, r.time, r.priority, r.active, r.repeat, tuple(r.days), r.date)
-                       for r in store.routines)), str(store.settings.get("kept")))
+                       for r in store.routines)),
+            hash(tuple((g.id, g.title, g.parent_id, g.position, g.start, g.deadline, g.repeat, tuple(g.days), g.times,
+                        g.planned_end, g.skipped_on, g.completed) for g in store.goals)), str(store.settings.get("kept")))
+
+
+def _top(gid: str, parents: dict[str, str | None]) -> str:
+    """The goal a step is in: up its parents to the last one."""
+    seen = set()
+    while parents.get(gid) in parents and gid not in seen:
+        seen.add(gid)
+        gid = parents[gid]
+    return gid
 
 
 class Insights:
-    """Read once, then ask for any filter. A filter is "all", "routines", "tasks" or "routine:<id>"."""
+    """Read once, then ask for any filter. A filter is "all", "routines", "tasks", "goals", "routine:<id>" or
+    "goal:<id>"."""
 
     def __init__(self, store, today: date | None = None):
         self.store = store
@@ -96,10 +112,48 @@ class Insights:
             self.rows = store.log.day_rows(self.start.isoformat(), (self.today - timedelta(days=1)).isoformat())
             self.since = store.log.recording_since()
             self.times = store.log.done_times(self.start.isoformat())
+            parents = {gid: parent for gid, (_, parent) in store.log.goal_rows().items()}
+        # goal step -> its goal, deleted ones too: what was done for a step since deleted was still done for the goal
+        self.goal_of = {gid: _top(gid, parents) for gid in parents}
+        self.goals = store.goal_view(self.today)
         self.board = store.today_tasks(self.today)
         self.stuck = stuck_tasks(store, self.today)
         self.health = routine_health(store.routines, self.rows, self.since)
         self._days: dict[str, list[Day]] = {}
+
+    # ---------- goals: on pace? ----------
+    def goal_facts(self, key: str) -> list[tuple[str, str, str, bool]]:
+        """For the Goals filter, or one goal's: (label, goal, text, late) lines. How far, and when it would be done.
+        Nothing for the other filters."""
+        v = self.goals
+        if key == "goals":
+            all_ = [(g, v.progress(g)) for g in v.goals]
+            going = sorted(((g, p) for g, p in all_ if not p.finished), key=lambda x: -max(x[1].behind, x[1].misses))
+            behind, done = sum(1 for _, p in going if p.behind or p.misses), len(all_) - len(going)
+            text = " · ".join(f"{n} {what}" for n, what in ((len(going), "in progress"), (behind, "behind"), (done, "finished")) if n)
+            out = [("Goals", "", text, False)]  # (the ones behind say so themselves)
+            out += [("", g.title, (f"{p.done} of {p.total} · " if p.total else "") + pace_text(g, p, self.today),
+                     bool(p.behind or p.misses)) for g, p in going[:MOST_GOALS]]
+            more = len(going) - MOST_GOALS
+            return out + ([("", "", f"and {more} more", False)] if more > 0 else [])
+        g = v.by_id.get(key[5:]) if key.startswith("goal:") else None
+        if g is None:
+            return []
+        p = v.progress(g)
+        out = [("Goal", "", (f"{p.done} of {plural(p.total, 'step')} · " if p.total else "") + pace_text(g, p, self.today),
+                bool(p.behind or p.misses))]
+        if p.finished and g.completed:
+            took = (date.fromisoformat(g.completed) - datetime.fromisoformat(g.created).date()).days + 1
+            out.append(("Took", "", plural(max(1, took), "day"), False))
+        elif p.end:
+            text = f"{day_name(p.end, self.today)}, doing each step on its day from now"
+            if g.deadline and not p.misses:
+                spare = (date.fromisoformat(g.deadline) - p.end).days
+                text = f"{day_name(p.end, self.today)} · " + (f"{plural(spare, 'day')} to spare" if spare else "right on its deadline")
+            elif p.misses:
+                text = f"{day_name(p.end, self.today)} · {plural(p.misses, 'day')} too late"
+            out.append(("Finish", "", text, bool(p.misses)))
+        return out
 
     # ---------- needs a look ----------
     @property
@@ -120,11 +174,15 @@ class Insights:
 
     # ---------- filters ----------
     def filters(self) -> list[tuple[str, str]]:
-        """(key, label): All, Routines, Tasks, then each routine on its own."""
-        return KINDS + [(f"routine:{r.id}", r.title) for r in self.store.sorted_routines()]
+        """(key, label): All, Routines, Tasks, Goals, then each routine and each goal on its own."""
+        return KINDS[:4 if self.goals.goals else 3] + self.singles("routine") + self.singles("goal")
 
-    @staticmethod
-    def matches(key: str, kind: str, routine_id: str | None) -> bool:
+    def singles(self, what: str) -> list[tuple[str, str]]:
+        """The filters for one "routine" or one "goal"."""
+        return [(f"{what}:{x.id}", x.title) for x in
+                (self.store.sorted_routines() if what == "routine" else self.goals.goals)]
+
+    def matches(self, key: str, kind: str, routine_id: str | None, goal_id: str | None) -> bool:
         if key == "all":
             return True
         if key == "routines":
@@ -133,6 +191,10 @@ class Insights:
             return kind == "task" and not routine_id
         if key.startswith("routine:"):
             return routine_id == key[8:]
+        if key == "goals":
+            return bool(goal_id)
+        if key.startswith("goal:"):
+            return bool(goal_id) and self.goal_of.get(goal_id) == key[5:]
         return False
 
     # ---------- the squares ----------
@@ -149,7 +211,7 @@ class Insights:
             out[d.isoformat()] = Day(d, known=bool(self.since) and d.isoformat() >= self.since, today=d == self.today)
             d += timedelta(days=1)
         for r in self.rows:
-            if r["outcome"] == "paused" or not self.matches(key, r["kind"], r["routine_id"]):
+            if r["outcome"] == "paused" or not self.matches(key, r["kind"], r["routine_id"], r["goal_id"]):
                 continue
             day = out.get(r["day"])
             if day is None:
@@ -163,7 +225,8 @@ class Insights:
         now = out[self.today.isoformat()]
         now.known = True
         for t in self.board:
-            if not self.matches(key, "goal" if t.goal_id else "routine" if t.routine_id else "task", t.routine_id):
+            if not self.matches(key, "goal" if t.goal_id else "routine" if t.routine_id else "task", t.routine_id,
+                                t.goal_id):
                 continue
             now.due += 1
             if t.done:
@@ -236,7 +299,7 @@ class Insights:
             lo = min(shares, key=lambda wd: (shares[wd], wd))
             f.best, f.toughest = (DAY_NAMES_LONG[hi], shares[hi]), (DAY_NAMES_LONG[lo], shares[lo])
 
-        times = sorted(t for kind, rid, t in self.times if self.matches(key, kind, rid))
+        times = sorted(t for kind, rid, gid, t in self.times if self.matches(key, kind, rid, gid))
         if len(times) >= MIN_TIMES:
             f.half_by = times[(len(times) - 1) // 2]
         return f

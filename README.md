@@ -62,8 +62,10 @@ The last tab, in both apps. A year of days as squares, a column a week with Mond
 - **What counts:** a paused routine wasn't due, so it never counts against you. A one-off task left open counts as
   not done on each day it waited. Days the computer was off are worked out from your routines, as History does.
   Days before LockIN kept full records only know what was finished, so they get a middle shade.
-- **Filters:** All, Routines, one-off Tasks, or one routine on its own (then a square is simply done or missed, and
-  days it isn't due are left blank).
+- **Filters:** All, Routines, one-off Tasks, Goals, or one routine or goal on its own (then a square is simply done or
+  missed, and days it isn't due are left blank).
+- **On pace?** With Goals picked, each goal's progress and how far behind it is, the furthest behind first. With one goal,
+  also the day it would be finished from now on, and how that compares with its deadline.
 - **The day picked** (today to begin with) is told about under the squares: "Tue 15 Dec · 4 of 6 done · not done:
   Gym, Water plants".
 - **Under that**, for the filter: your streak and longest streak (a routine's skips the days it isn't due), the share
@@ -141,7 +143,7 @@ today. Two areas take the arrow keys, one at a time:
   tomorrow, `e` edits it, `d` drops it, `w` keeps it (off the list for a week). On a routine, `Space` pauses it, `e`
   edits it and `d` deletes it (it asks first). `Esc` goes back to the days.
 - `↑↓` go round one loop: down the week's column, off its bottom into the list, off the list's bottom back to the
-  top of the week (and the other way with `↑`). With nothing listed, they go round the week's column. `f` and `F` go through the filters: All, Routines, Tasks, then each routine.
+  top of the week (and the other way with `↑`). With nothing listed, they go round the week's column. `f` and `F` go through the filters: All, Routines, Tasks, Goals, then each routine and each goal.
 A narrow terminal shows the latest weeks that fit (`‹` says there are more), following the day you move to. Without
 256 colours the shades are drawn as `░ ▒ ▓ █`.
 

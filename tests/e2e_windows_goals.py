@@ -499,6 +499,40 @@ class Odd(Goals):
         self.assertGreater(self.sql("SELECT count(*) FROM goals")[0][0], 8)  # (many are deleted again)
         saved.log.close()
 
+    def test_insights_by_goal(self):
+        self.goal("one", "two", "three")
+        self.click("one", "check")
+        self.goal("run", title="Run 10K " + "far " * 40)
+        self.app.store.add_routine("Gym")
+        self.go(3)
+        self.app.set_view("insights")
+        chips = next(r for r in self.app.rows if r.kind == "filters")
+        self.assertEqual(list(chips.hit["chips"]), ["all", "routines", "tasks", "goals", "menu"])
+        self.app.on_click(self.spot(chips, "chip:goals"))
+        facts = next(r for r in self.app.rows if r.kind == "facts").item
+        self.assertEqual(facts[0][:2], ("Goals", "2 in progress · 2 behind"))
+        self.assertEqual(next(f for f in facts if f[0] == "Learn Rust")[1:], ("1 of 3 · 2 days behind", self.app.p.high))
+        self.app.on_click(self.spot(next(r for r in self.app.rows if r.kind == "filters"), "chip:menu"))
+        labels = [label.strip() for label, *_ in self.app.popover.items]
+        self.assertEqual(labels[:2], ["⟳  Gym", "◎  Learn Rust"])
+        self.assertTrue(labels[2].endswith("…"))         # cut to fit the window
+        self.app.popover.items[1][1]()
+        self.app.close_popover()
+        ins = self.app.insights_data()
+        self.assertEqual((ins.day(self.app.ins_key, real.date(2026, 12, 14)).done, self.app.ins_key[:5]), (1, "goal:"))
+        self.assertIn("1 of 3 steps", self.drawn())
+        for size in ((380, 540), (900, 700)):
+            self.size = size
+            self.app.render()
+            self.assertIn("1 of 3 steps", self.drawn())
+            chips = next(r for r in self.app.rows if r.kind == "filters")
+            self.assertEqual(len(chips.hit["chips"]), 5)  # all there, on two lines if need be
+            for x0, y0, x1, y1 in chips.hit["chips"].values():
+                self.assertTrue(0 < x0 < x1 < size[0] and chips.y0 <= y0 and y1 <= chips.y1)
+        self.app.store.delete_goal(self.app.ins_key[5:])
+        self.app.render()
+        self.assertEqual(self.app.ins_key, "all")
+
     def test_insights_and_the_streak_count_steps(self):
         self.goal("one", "two")
         self.click("one", "check")

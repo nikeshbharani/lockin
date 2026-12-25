@@ -633,7 +633,9 @@ class App:
             rows.append(Row("stats", item=[(f"{f.rate}%" if f.rate is not None else "–", "done · last 30 days"),
                                            (f"{f.week_done}/{f.week_due}", "this week"),
                                            (str(f.streak), "day streak")]))
-            facts = [("Longest streak", f"{f.longest} day{'s' * (f.longest != 1)}")]
+            facts = [(title or label, text, p.high if late else None)
+                     for label, title, text, late in ins.goal_facts(self.ins_key)]
+            facts += [("Longest streak", f"{f.longest} day{'s' * (f.longest != 1)}")]
             if trend_text(f):
                 facts.append(("Last 30 days", trend_text(f).capitalize()))
             if f.best:
@@ -871,11 +873,11 @@ class App:
         self.render_list()
 
     def ins_menu(self, row):
-        """The routine to show on its own."""
-        fs = row.item[3:]
+        """The routine or goal to show on its own."""
+        fs = [(k, ("⟳  " if k.startswith("routine") else "◎  ") + label) for k, label in row.item if ":" in k]
         x0, y0, x1, y1 = row.hit["chips"]["menu"]
         y = y1 - self.cv.canvasy(0) + self.cv.winfo_y() + px(4)
-        items = [(("✓  " if k == self.ins_key else "     ") + label, lambda k=k: self.ins_filter(k), None) for k, label in fs]
+        items = [(("✓  " if k == self.ins_key else "     ") + clip(label, ui.f.body, int(self.W * .7)), lambda k=k: self.ins_filter(k), None) for k, label in fs]
         self.popover = Popover(self, x0 + self.cv.winfo_x(), y, items)
 
     def list_first(self, n=0):
@@ -1364,22 +1366,20 @@ class App:
         return h
 
     def draw_filters(self, row, y, tag, state, zone):
-        """All · Routines · Tasks · one routine ▾"""
+        """All · Routines · Tasks · Goals · one routine or goal ▾"""
         p, f, cv = self.p, ui.f, self.cv
         fs = row.item
-        chips = [(k, label) for k, label in fs[:3]]
-        if len(fs) > 3:
-            mine = dict(fs).get(self.ins_key) if self.ins_key.startswith("routine:") else None
-            chips.append(("menu", f"{mine or 'One routine'}  ▾"))
-        x, h = self.mx, px(30)
+        chips = [f for f in fs if ":" not in f[0]]
+        if len(fs) > len(chips):
+            chips.append(("menu", f"{dict(fs)[self.ins_key] if ':' in self.ins_key else 'Just one'}  ▾"))
+        x, h, lines = self.mx, px(30), 1
         hits = {}
         for k, label in chips:
-            on = k == self.ins_key or (k == "menu" and self.ins_key.startswith("routine:"))
-            room = self.W - self.mx - x
-            text = clip(label, f.small_b, max(px(40), room - px(24)))
+            on = k == self.ins_key or (k == "menu" and ":" in self.ins_key)
+            text = clip(label, f.small_b, self.W - 2 * self.mx - px(24))
             w = f.small_b.measure(text) + px(24)
-            if room < px(60):
-                break
+            if x > self.mx and x + w > self.W - self.mx:  # no room left on this line
+                x, y, lines = self.mx, y + h + px(6), lines + 1
             hot = zone == f"chip:{k}"
             fill = p.accent if on else (mix(p.surf2, p.text, .07) if hot else p.surf2)
             rrect(cv, x, y + px(4), x + w, y + px(4) + h, h // 2, fill, p.bg, tags=tag)
@@ -1388,7 +1388,7 @@ class App:
             hits[k] = (x, y + px(4), x + w, y + px(4) + h)
             x += w + px(8)
         row.hit = {"chips": hits}
-        return h + px(8)
+        return lines * (h + px(6)) + px(2)
 
     def draw_heat(self, row, y, tag, state, zone):
         """A year of days as squares, a column a week (Monday on top), pale to bright green by how much of
@@ -1661,14 +1661,15 @@ class App:
         lh = px(30)
         h = len(row.item) * lh + px(16)
         rrect(cv, x0, y, x1, y + h, px(12), p.surf, p.bg, tags=tag)
-        for i, (label, value) in enumerate(row.item):
+        for i, (label, value, *colour) in enumerate(row.item):
+            label = clip(label, f.small, int((x1 - x0) * .45))  # (a goal's name can be long)
             cy = y + px(8) + i * lh + lh / 2
             if i:
                 cv.create_line(x0 + px(16), cy - lh / 2, x1 - px(16), cy - lh / 2, fill=mix(p.surf, p.line, .7), tags=tag)
             cv.create_text(x0 + px(16), cy - vc(f.small), text=label, font=f.small, fill=p.muted, anchor="w", tags=tag)
             vw = x1 - px(16) - (x0 + px(16) + f.small.measure(label) + px(16))
             cv.create_text(x1 - px(16), cy - vc(f.small_b), text=clip(value, f.small_b, vw), font=f.small_b,
-                           fill=p.text, anchor="e", tags=tag)
+                           fill=(colour and colour[0]) or p.text, anchor="e", tags=tag)
         return h
 
     def draw_empty(self, row, y, tag, state, zone):
