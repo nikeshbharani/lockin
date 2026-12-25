@@ -1,4 +1,4 @@
-"""LockIN core: tasks and routines, saving, routine scheduling, sorting and undo.
+"""LockIN core: tasks and routines, saving, routine scheduling, sorting and undo. Goals are in lockin_goals.py.
 
 Shared by the Linux terminal app and the Windows desktop app. Dates are in lockin_dates.py.
 Everything is saved in one SQLite database, lockin.db (see lockin_db.py).
@@ -7,20 +7,19 @@ Pure standard library.
 from __future__ import annotations
 
 import os
-import re
 import sqlite3
 import sys
-import unicodedata
-import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from lockin_dates import DATE_ORDERS, DAY_NAMES, date_order, fmt_day, parse_past_date, parse_time, today_str
+from lockin_dates import DATE_ORDERS, DAY_NAMES, date_order, fmt_day, parse_past_date, today_str
 from lockin_db import DB_NAME, KEEP_DONE_DAYS, HistoryLog
+from lockin_goals import Goal, GoalEdits
+from lockin_values import (PRIORITIES, _hhmm, _iso_date, _named, _new_id, _priority, _stamp, _storable,
+                           clean_title, snap)
 
-PRIORITIES = {1: "High", 2: "Medium", 3: "Low"}
 REPEATS = ["daily", "weekdays", "weekends", "days", "once"]
 REPEAT_LABELS = {
     "daily": "Every day",
@@ -32,50 +31,13 @@ REPEAT_LABELS = {
 SORT_MODES = ["priority", "time"]
 
 
-def _new_id() -> str:
-    return uuid.uuid4().hex[:12]
-
-
 def reminder_text(task: "Task") -> tuple[str, str]:
     """Title and body of a reminder notification: the task name, then '07:00 · High priority · Routine'."""
     parts = [task.time] if task.time else []
     parts.append(f"{PRIORITIES[task.priority]} priority")
-    if task.routine_id:
-        parts.append("Routine")
+    if task.routine_id or task.goal_id:
+        parts.append("Routine" if task.routine_id else "Goal")
     return task.title, " · ".join(parts)
-
-
-# The database can be edited by hand: values that don't make sense get a default
-# when loaded, instead of crashing the board later
-def _iso_date(v, default: str | None) -> str | None:
-    try:
-        return date.fromisoformat(v).isoformat()
-    except (TypeError, ValueError):
-        return default
-
-
-def _hhmm(v) -> str | None:
-    try:
-        return parse_time(v) if isinstance(v, str) else None
-    except ValueError:
-        return None
-
-
-def _priority(v) -> int:
-    if isinstance(v, str):
-        v = {"high": 1, "medium": 2, "med": 2, "low": 3}.get(v.strip().lower(), v)
-    try:
-        return int(v) if int(v) in PRIORITIES else 2
-    except (TypeError, ValueError, OverflowError):
-        return 2
-
-
-def _stamp(v) -> str | None:
-    try:
-        datetime.fromisoformat(v)
-        return v
-    except (TypeError, ValueError):
-        return None
 
 
 @dataclass
@@ -92,6 +54,7 @@ class Task:
     created: str = field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
     reminded: bool = False
     done_on: str | None = None  # date the task was ticked; None while open (and for tasks saved before this field)
+    goal_id: str | None = None  # the goal step it is
 
     @classmethod
     def from_dict(cls, d: dict) -> "Task":
@@ -198,15 +161,17 @@ class DayEntry:
     routine: bool = False
     overdue_days: int = 0
     routine_id: str | None = None
+    goal_id: str | None = None  # the goal step it was
 
     @classmethod
     def of_task(cls, t: Task, outcome: str) -> "DayEntry":
-        return cls(t.title, t.priority, t.time, outcome, t.id, bool(t.routine_id), routine_id=t.routine_id)
+        return cls(t.title, t.priority, t.time, outcome, t.id, bool(t.routine_id), routine_id=t.routine_id,
+                   goal_id=t.goal_id)
 
     @classmethod
     def of_row(cls, r: dict) -> "DayEntry":
         return cls(clean_title(str(r["title"])) or "Untitled", r["priority"] if r["priority"] in PRIORITIES else 2, r["time"], r["outcome"],
-                   r["task_id"], r["kind"] == "routine" or bool(r["routine_id"]), r["overdue_days"] or 0, r["routine_id"])
+                   r["task_id"], r["kind"] == "routine" or bool(r["routine_id"]), r["overdue_days"] or 0, r["routine_id"], r["goal_id"])
 
     def order(self):
         return ({"done": 0, "missed": 1, "carried": 2}.get(self.outcome, 3), self.priority, self.time or "99", self.title)
@@ -253,37 +218,6 @@ def sort_routines(routines: list[Routine], mode: str = "time") -> list[Routine]:
     return sorted(routines, key=key)
 
 
-def clean_title(text: str) -> str:
-    """A title as one line of plain text: line breaks and tabs become spaces, and terminal codes and other
-    control characters go. (Pasted text and the shell can bring them; they'd garble the board.)"""
-    text = _storable(text)
-    if not text.isprintable():  # (emoji sequences aren't "printable" either, and come through unchanged)
-        text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)             # colours, clear screen...
-        text = re.sub(r"\s*[\t\n\v\f\r\x85\u2028\u2029]\s*", " ", text)
-        text = "".join(ch for ch in text if unicodedata.category(ch) != "Cc")
-    return text.strip()
-
-
-def _named(text: str, what: str) -> str:
-    title = clean_title(text)
-    if not title:
-        raise ValueError(f"Give the {what} a name")
-    return title
-
-
-def snap(x: "Task | Routine") -> dict:
-    """The item's fields as a dict of its own. (dataclasses.asdict does the same, many times slower.)"""
-    d = dict(vars(x))
-    if "days" in d:
-        d["days"] = list(d["days"])
-    return d
-
-
-def _storable(text: str) -> str:
-    """text without the broken characters a terminal can pass on (bytes that aren't UTF-8): SQLite refuses them."""
-    return text if text.isascii() else text.encode("utf-8", "replace").decode("utf-8")
-
-
 def default_data_dir() -> Path:
     env = os.environ.get("LOCKIN_HOME")
     if env:
@@ -294,7 +228,7 @@ def default_data_dir() -> Path:
     return (Path(xdg) if xdg else Path.home() / ".local" / "share") / "lockin"
 
 
-class Store:
+class Store(GoalEdits):
     """The board in memory, kept in lockin.db, and the routine rules.
 
     Every change goes through editing(): nobody else can save meanwhile, it starts from the latest saved
@@ -304,6 +238,8 @@ class Store:
         self.path = Path(path) if path else default_data_dir() / DB_NAME
         self.tasks: list[Task] = []
         self.routines: list[Routine] = []
+        self.goals: list[Goal] = []  # goals and their steps
+        self._past_steps: dict[str, dict] = {}  # finished goal tasks that have left the board: {id: goal_id, date, done_on}
         self.settings: dict = {"sort": "priority"}
         # what made the changes (tui, cli, desktop, timer; "system" for LockIN's own, "undo" for undo/redo), the
         # state as last read or saved, and tasks leaving the board for a reason other than being deleted
@@ -313,13 +249,15 @@ class Store:
         self._baseline = self._state()
         self._dropped: dict[str, str] = {}
         self._depth = 0
+        self._day: date | None = None  # what editing() takes as today
         self.load()
 
     def _state(self) -> dict:
-        for x in (*self.tasks, *self.routines):
+        for x in (*self.tasks, *self.routines, *self.goals):
             x.title, x.notes = _storable(x.title), _storable(x.notes)
         return {"tasks": {t.id: snap(t) for t in self.tasks},
                 "routines": {r.id: snap(r) for r in self.routines},
+                "goals": {g.id: snap(g) for g in self.goals},
                 "settings": dict(self.settings)}
 
     def record(self, entity: str, entity_id: str, action: str, changes: dict | None = None) -> None:
@@ -332,6 +270,8 @@ class Store:
             self._stamp, board = self.log.board()
         self.tasks = [Task.from_dict(t) for t in board["tasks"]]
         self.routines = [Routine.from_dict(r) for r in board["routines"]]
+        self.goals = [Goal.from_dict(g) for g in board["goals"]]
+        self._past_steps = board["past_steps"]
         self.settings = {"sort": "priority", **board["settings"]}
         self._baseline = self._state()  # changes from here on are this process's own
 
@@ -357,7 +297,8 @@ class Store:
             finally:
                 self.source = was
             return
-        saved = self._baseline
+        saved, past = self._baseline, dict(self._past_steps)
+        self._day = day or date.today()
         try:
             with self.log.guard("save"):
                 self.log.daily_backup()
@@ -365,14 +306,16 @@ class Store:
                     self._depth = 1
                     if reload:
                         self.reload_if_changed()
-                        saved = self._baseline
-                    self.log.start(day or date.today())
+                        saved, past = self._baseline, dict(self._past_steps)
+                    self.log.start(self._day)
                     self.source = source or was
                     yield
                     self._flush()
         except BaseException:  # nothing was saved: the board goes back to what is
             self.tasks = [Task(**t) for t in saved["tasks"].values()]
             self.routines = [Routine(**{**r, "days": list(r["days"])}) for r in saved["routines"].values()]
+            self.goals = [Goal(**{**g, "days": list(g["days"])}) for g in saved["goals"].values()]
+            self._past_steps = past
             self.settings = dict(saved["settings"])
             self._baseline, self._dropped = saved, {}
             raise
@@ -380,9 +323,19 @@ class Store:
             self._depth, self.source = 0, was
 
     def _flush(self) -> None:
+        self._write(self.source)
+        if self._follow_goals(self._day):  # a step was finished or reopened, or goals changed: Today follows
+            self._write("system")
+
+    def _write(self, source: str) -> None:
         state = self._state()
         if state != self._baseline:
-            self.log.record_changes(self._baseline, state, self.source, self._dropped)
+            for tid, t in self._baseline["tasks"].items():  # finished steps' tasks count on after they leave
+                if t["goal_id"] and tid not in state["tasks"]:
+                    self._past_steps.pop(tid, None)
+                    if t["done"]:
+                        self._past_steps[tid] = {k: t[k] for k in ("goal_id", "date", "done_on")}
+            self.log.record_changes(self._baseline, state, source, self._dropped)
         self._baseline, self._dropped = state, {}
 
     def save(self) -> None:
@@ -398,6 +351,7 @@ class Store:
           so deleting it from today's board doesn't make it come back).
         - Unfinished routine tasks from earlier days are dropped (today's copy replaces them).
         - Unfinished one-off tasks from earlier days carry over (shown as overdue).
+        - Each goal's next step comes when it's its day (see lockin_goals.py).
         - Finished tasks older than 30 days are cleaned up.
         """
         today = today or date.today()
@@ -419,7 +373,7 @@ class Store:
         ts, db = today.isoformat(), self.log.connect()
         return (self.log.meta(db, "board_day") != ts or self.log.meta(db, "year") != str(today.year)
                 or any(self._to_spawn(r, today) or self._is_over(r, ts) for r in self.routines)
-                or any(self._leaves(t, today) for t in self.tasks))
+                or any(self._leaves(t, today) for t in self.tasks) or self._goals_need_work(today))
 
     def _to_spawn(self, r: Routine, today: date) -> bool:
         # (the last check matters when the date goes back, e.g. flying west: last_spawned has moved on,
@@ -457,6 +411,13 @@ class Store:
             finally:
                 if tx.in_transaction:  # (a full disk has ended it already)
                     tx.execute("RELEASE closing")
+
+    @staticmethod
+    def _step_task(step: Goal, goal: Goal, today: date) -> Task:
+        """The task a goal's step puts on Today. Like a routine's, it counts as added at the start of the day."""
+        created = max(f"{today.isoformat()}T00:00:00", goal.created)
+        return Task(title=step.title, date=today.isoformat(), priority=step.priority, time=step.time,
+                    remind=step.remind and bool(step.time), notes=step.notes, goal_id=step.id, created=created)
 
     def _start_day(self, today: date) -> bool:
         ts = today.isoformat()
@@ -657,9 +618,14 @@ class Store:
                         t.done_on = date.today().isoformat() if t.done else None
                     if "time" in kw or "date" in kw:
                         t.reminded = False
+                    if t.goal_id:
+                        self._edit_goal_task(t, kw)
 
     def delete_task(self, task_id: str) -> None:
         with self.editing():
+            for t in self.tasks:
+                if t.id == task_id and t.goal_id:
+                    self._goal_task_deleted(t)
             self.tasks = [t for t in self.tasks if t.id != task_id]
 
     def add_routine(self, title: str, **kw) -> Routine:
@@ -779,7 +745,7 @@ class History:
     meanwhile by another LockIN process survive an undo."""
 
     LIMIT = 5
-    KINDS = {"tasks": Task, "routines": Routine}
+    KINDS = {"tasks": Task, "routines": Routine, "goals": Goal}
     SETTINGS = ("kept",)  # settings that undo puts back too (the others are choices, not changes to undo)
 
     def __init__(self, store: Store):

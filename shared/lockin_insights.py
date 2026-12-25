@@ -163,7 +163,7 @@ class Insights:
         now = out[self.today.isoformat()]
         now.known = True
         for t in self.board:
-            if not self.matches(key, "routine" if t.routine_id else "task", t.routine_id):
+            if not self.matches(key, "goal" if t.goal_id else "routine" if t.routine_id else "task", t.routine_id):
                 continue
             now.due += 1
             if t.done:

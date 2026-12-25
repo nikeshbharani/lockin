@@ -90,7 +90,8 @@ Rows are only ever added.
 | routine | `created`, `edited`, `deleted`, `restored` | As for tasks. `edited` covers the repeat rule, time, priority, reminder, title and notes. |
 | routine | `paused` / `resumed` | Switched off / on. |
 | routine | `completed` | A one-date routine whose date has passed. |
-| goal | `created`, `edited`, `completed`, `deleted` | Used once goals exist. |
+| goal | `created`, `edited`, `deleted`, `restored` | A goal or one of its steps was added, changed, deleted or brought back. |
+| goal | `completed` / `reopened` | Its last step was done / it has something to do again (a step unticked or added). |
 | settings | `edited` | An app setting changed, for example the sort order. |
 | settings | `reminders_on` / `reminders_off` | The reminder timer was switched on or off (`lockin install-timer` / `remove-timer`). |
 | app | `opened` / `closed` | The board (`tui`) or the Windows app (`desktop`) was opened or closed. |
@@ -127,7 +128,7 @@ whenever it changes. It is never removed.
 | `remind` | `1` | Whether a reminder was set (1/0). Paired with `reminded` events, it shows whether reminders lead to a tick. |
 | `kind` | `routine` | `task` (one-off), `routine` (put on the board by a routine) or `goal` (a goal's step). The quickest way to split figures by kind. |
 | `routine_id` | `r7c2...` | The routine it came from, if any. Every daily copy of a routine has the same `routine_id`, which is what makes "LeetCode: 24 of 30 days" possible. |
-| `goal_id` | `g3a1...` | The goal step it belongs to, if any. Follow `goals.parent_id` up for its major task and goal. Empty until goals exist. |
+| `goal_id` | `g3a1...` | The goal step it belongs to, if any. Follow `goals.parent_id` up for what it's under and its goal. |
 | `created_at` | `2026-12-12T08:30:00+05:30` | When it was added. Routine tasks: midnight of their day, or the moment the routine was made on its first day. |
 | `created_via` | `tui` | Where it came from: `tui`, `cli`, `desktop`, `routine`, `goal`, or `import` (it existed before the log; only in databases made before 22 December 2026). |
 | `done_at` | `2026-12-12T19:05:41+05:30` | When it was ticked. Cleared if unticked. For tasks ticked before the log began, only the day is known, so it holds just the date (`2026-11-21`). |
@@ -151,7 +152,7 @@ can have as many as you like.
 | `time` | `07:00` | The time its tasks get. |
 | `priority` | `1` | The priority its tasks get. |
 | `remind` | `1` | Whether its tasks get a reminder. |
-| `goal_id` | | The goal step it belongs to, for routines that are part of a goal (such as "Rust practice, Mon/Wed/Fri"). Empty until goals exist. |
+| `goal_id` | | The goal step it belongs to, for routines that are part of a goal (such as "Rust practice, Mon/Wed/Fri"). Not used: a goal's repeating steps keep their own rule in `goals`. |
 | `active` | `1` | 1 = running, 0 = paused. When it was paused or resumed is in its events. |
 | `created_at` | `2026-12-01T22:10:00+05:30` | When it was made. Estimated days never count it before this. |
 | `deleted_at` | | When it was deleted. |
@@ -168,10 +169,10 @@ can have as many as you like.
 
 ### `goals`
 
-**Why it exists:** goals and their breakdown, at any depth, in a single table. A goal, its major tasks and
-their smaller tasks are all rows, linked by `parent_id`. Adding a fourth level later needs no change to the
-database. The table is created now, so tasks and routines can point to goals from day one. It stays empty
-until the Goals feature is built.
+**Why it exists:** goals and their steps, broken down up to four levels, in a single table. They're all rows, linked
+by `parent_id`. The steps with nothing under them are the ones you do, one at a time: each puts a task on Today
+(`tasks.goal_id`) when its turn comes. What's done isn't kept here but read from those tasks. The rules are at the top
+of `shared/lockin_goals.py`.
 
 | Column | Example | What it's for |
 |---|---|---|
@@ -182,8 +183,14 @@ until the Goals feature is built.
 | `position` | `3` | Its order among its siblings (step 1, 2, 3...). Goals move one step at a time, so the order matters. |
 | `deadline` | `2027-01-31` | Its deadline, if any. Goals have deadlines, and so can their steps. For "on pace?" and "days left". |
 | `created_at` | | When it was made. |
-| `completed_at` | | When it was finished. For "how long did this goal take?". |
+| `completed_at` | `2027-01-28` | The day it was finished. For "how long did this goal take?". Cleared if it's reopened. |
 | `deleted_at` | | When it was deleted. |
+| `priority`, `time`, `remind` | `2`, `19:00`, `1` | What its task on Today gets, as for a routine. |
+| `start` | `2027-01-04` | It doesn't come before this date. On a goal or a heading, nor does anything under it. |
+| `repeat` | `{"repeat": "days", "days": [0, 2, 4]}` | A repeating step's days, as in `routines` (`daily`, `weekdays`, `weekends`, `days`). Empty: done once. |
+| `times` | `12` | How many times a repeating step has to be done before the next step comes. |
+| `planned_end` | `2027-01-28` | On a goal: the day its steps were planned to be finished. Moves when steps are changed, not when a day slips, so the difference is how far behind it is. |
+| `last_spawned` | `2026-12-12` | The last day the step put a task on the board, so one you delete from Today stays gone that day. |
 
 Example: Learn Rust (`g1`, no parent) → Basics (`g2`, parent `g1`) → Read chapter 3 (`g3`, parent `g2`, position 3).
 
@@ -215,7 +222,7 @@ every day it sat there unfinished, which makes "waited 3 days" visible.
 
 | Key | Example | What it's for |
 |---|---|---|
-| `schema_version` | `2` | Which layout this file has. A LockIN older than the file refuses to open it. |
+| `schema_version` | `3` | Which layout this file has. A LockIN older than the file refuses to open it. |
 | `backup_day` | `2026-12-12` | The day of the last daily backup. |
 | `created_at` | `2026-12-12T19:29:20+05:30` | When this file was made. |
 | `recording_since` | `2026-12-12` | The first day recorded in full. Before it, only some finished tasks are known (no misses), so per-day "x of y" starts here. |
@@ -285,7 +292,7 @@ These need new features to collect, not new columns:
 ## Changing the schema
 
 - **New data point:** add a column with an empty default (old rows keep working), bump `SCHEMA_VERSION`
-  in `lockin_db.py`, add the upgrade step for older files, and document the column here. A rare,
+  in `lockin_db.py`, add the column to `ADDED` there so older files get it when they're opened, and document the column here. A rare,
   one-off detail can go in `events.changes` instead, which needs no schema change.
 - **New action, source or outcome:** add it to the lists in this file. The columns are plain text, so the
   database needs no change.

@@ -293,7 +293,8 @@ python3 -m unittest      # from the repo's folder; add -v to list them
 and several processes at once. `test_lockin_core` covers parsing, every repeat rule, once-per-day spawning, delete-stays-deleted, carry-over,
 sorting, reminders and undo. `test_lockin_history` covers the record: events for every kind of change,
 closing a day (done, missed, carried, paused), estimated days, the yearly backup and export.
-`test_lockin_done_on` covers finishing a task on an earlier day, and undoing it. `test_lockin_insights` covers
+`test_lockin_done_on` covers finishing a task on an earlier day, and undoing it. `test_lockin_goals` covers goals: which step
+is on Today, repeats, levels, pace, deadlines and older databases. `test_lockin_insights` covers
 Insights: the shades, filters, streaks, rates, weekdays and timing. `test_lockin_terminal` covers the `lockin` commands: reminders, Waybar and what they refuse.
 
 ### End-to-end tests (terminal app)

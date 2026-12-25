@@ -23,7 +23,7 @@ from pathlib import Path
 
 DB_NAME = "lockin.db"
 BACKUP_NAME = "lockin.backup.db"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 BUSY_SECONDS = 5  # how long to wait for another LockIN process that's saving
 KEEP_DONE_DAYS = 30  # finished tasks leave the board after this long
 # Days LockIN didn't run are estimated, but only this many back from today: a longer gap is more likely a
@@ -98,7 +98,15 @@ CREATE TABLE IF NOT EXISTS goals (
     deadline     TEXT,
     created_at   TEXT,
     completed_at TEXT,
-    deleted_at   TEXT
+    deleted_at   TEXT,
+    priority     INTEGER,
+    time         TEXT,
+    remind       INTEGER,
+    start        TEXT,
+    repeat       TEXT,
+    times        INTEGER,
+    planned_end  TEXT,
+    last_spawned TEXT
 );
 CREATE INDEX IF NOT EXISTS goals_parent ON goals(parent_id);
 
@@ -119,16 +127,22 @@ CREATE UNIQUE INDEX IF NOT EXISTS task_days_task ON task_days(day, task_id) WHER
 CREATE UNIQUE INDEX IF NOT EXISTS task_days_untasked ON task_days(day, routine_id) WHERE task_id IS NULL;
 """
 
+# What each version added, for files made before it: {version: [(table, column, type), ...]}
+ADDED = {3: [("goals", "priority", "INTEGER"), ("goals", "time", "TEXT"), ("goals", "remind", "INTEGER"),
+             ("goals", "start", "TEXT"), ("goals", "repeat", "TEXT"), ("goals", "times", "INTEGER"),
+             ("goals", "planned_end", "TEXT"), ("goals", "last_spawned", "TEXT")]}
+
 TABLES = ["meta", "events", "tasks", "routines", "settings", "goals", "task_days"]
 
 # fields that are bookkeeping rather than something the user changed
 TASK_QUIET = {"id", "created", "done", "done_on", "reminded"}
 ROUTINE_QUIET = {"id", "created", "active", "last_spawned"}
+GOAL_QUIET = {"id", "created", "position", "planned_end", "last_spawned", "completed"}
 SETTINGS_QUIET = {"widget_pos"}  # where the Windows widget was dragged to: not a choice worth recording
 # tasks leaving the board that aren't deletions (kept in tasks.off_board): missed (recorded when the day closed),
 # replaced by today's copy before recording began, tidied 30 days after being done
 QUIET_DROPS = {"missed", "replaced", "cleanup"}
-# the other reasons ("routine paused", "routine changed", "routine deleted") are recorded on the "deleted" event
+# the other reasons ("routine paused", "routine changed", "routine deleted", "goal changed") are recorded on the "deleted" event
 
 
 def now_iso() -> str:
@@ -187,7 +201,7 @@ def task_state(r) -> dict:
     """A tasks row as the board's Task fields."""
     return {"id": r["id"], "title": r["title"], "notes": r["notes"], "priority": r["priority"], "date": r["date"],
             "time": r["time"], "remind": bool(r["remind"]), "routine_id": r["routine_id"],
-            "created": (r["created_at"] or "")[:19], "reminded": bool(r["reminded"]),
+            "created": (r["created_at"] or "")[:19], "reminded": bool(r["reminded"]), "goal_id": r["goal_id"],
             "done": r["done_at"] is not None, "done_on": r["done_at"][:10] if r["done_at"] else None}
 
 
@@ -202,6 +216,20 @@ def routine_state(r) -> dict:
             "remind": bool(r["remind"]), "active": bool(r["active"]), "created": (r["created_at"] or "")[:19] or None,
             "last_spawned": r["last_spawned"], "repeat": rule.get("repeat"), "days": rule.get("days") or [],
             "date": rule.get("date")}
+
+
+def goal_state(r) -> dict:
+    """A goals row as the Goal fields. (A file that can't be written keeps its older layout: fewer columns.)"""
+    g = {k: r[k] for k in r.keys()}
+    try:
+        rule = json.loads(g.get("repeat") or "null")
+    except ValueError:
+        rule = None
+    rule = rule if isinstance(rule, dict) else {}
+    out = {k: g.get(k) for k in ("id", "title", "notes", "parent_id", "position", "deadline", "priority", "time",
+                                 "remind", "start", "times", "planned_end", "last_spawned")}
+    return {**out, "repeat": rule.get("repeat"), "days": rule.get("days") or [],
+            "created": (g["created_at"] or "")[:19] or None, "completed": (g["completed_at"] or "")[:10] or None}
 
 
 def done_stamp(t: dict) -> str:
@@ -255,6 +283,7 @@ class HistoryLog:
             if self._version(db) is None:
                 self._create(db)
             self._check_version(db)
+            self._upgrade(db)
             return db
         except BaseException as e:
             if db is not None:
@@ -388,6 +417,25 @@ class HistoryLog:
         self._opened = 0
         self.connect()
 
+    def _upgrade(self, db) -> None:
+        """Bring a file from an older LockIN up to this layout. (One that can't be written is read as it is, and
+        upgraded once it can be: connect() opens it again then.)"""
+        if self._version(db) == SCHEMA_VERSION or not os.access(self.path, os.W_OK):
+            return
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            was = self._version(db)  # (another LockIN may have just done it)
+            for version in range(was + 1, SCHEMA_VERSION + 1):
+                for table, column, kind in ADDED.get(version, []):
+                    if column not in [c[1] for c in db.execute(f"PRAGMA table_info({table})")]:
+                        db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+            self.set_meta(db, "schema_version", str(max(was, SCHEMA_VERSION)))
+            db.execute("COMMIT")
+        except BaseException:
+            if db.in_transaction:
+                db.execute("ROLLBACK")
+            raise
+
     # ---------- a new database ----------
     def _create(self, db) -> None:
         """The tables of a new, empty database. (Another LockIN process starting at the same moment may get there
@@ -493,7 +541,7 @@ class HistoryLog:
         return self._opened, db.execute("PRAGMA data_version").fetchone()[0]
 
     def board(self) -> tuple[tuple[int, int], dict]:
-        """What's on the board now (tasks, routines, settings), all from the same moment, and its stamp()."""
+        """What's on the board now (tasks, routines, goals, settings), all from the same moment, and its stamp()."""
         db = self.connect()
         own = not db.in_transaction
         if own:
@@ -504,9 +552,14 @@ class HistoryLog:
                 "SELECT * FROM tasks WHERE deleted_at IS NULL AND off_board IS NULL ORDER BY rowid")]
             routines = [routine_state(r) for r in db.execute("SELECT * FROM routines WHERE deleted_at IS NULL ORDER BY rowid")]
             settings = {r[0]: v for r in db.execute("SELECT key, value FROM settings") if (v := self._json(r[1])) is not None}
-            if any(not isinstance(x["id"], str) for x in tasks + routines):
+            goals = [goal_state(r) for r in db.execute("SELECT * FROM goals WHERE deleted_at IS NULL ORDER BY rowid")]
+            past = {r["id"]: {"goal_id": r["goal_id"], "date": r["date"], "done_on": r["done_at"][:10]} for r in db.execute(
+                "SELECT id, goal_id, date, done_at FROM tasks WHERE goal_id IS NOT NULL AND done_at IS NOT NULL"
+                " AND (deleted_at IS NOT NULL OR off_board IS NOT NULL)")}
+            if any(not isinstance(x["id"], str) for x in tasks + routines + goals):
                 raise sqlite3.DatabaseError("a row without its ID")
-            return self.stamp(), {"tasks": tasks, "routines": routines, "settings": settings}
+            return self.stamp(), {"tasks": tasks, "routines": routines, "goals": goals, "settings": settings,
+                                  "past_steps": past}
         except (TypeError, AttributeError, IndexError) as e:  # a value, or a column name, LockIN never writes
             raise sqlite3.DatabaseError(f"unreadable row: {e}") from e
         finally:
@@ -556,6 +609,17 @@ class HistoryLog:
                     local_iso(r.get("created")), r.get("last_spawned")))  # (no created: unknown, from before it was kept)
 
     @staticmethod
+    def put_goal(db, g: dict) -> None:
+        cols = {"title": g["title"], "notes": g.get("notes") or "", "parent_id": g.get("parent_id"),
+                "position": g.get("position"), "deadline": g.get("deadline"), "completed_at": g.get("completed"),
+                "priority": g.get("priority"), "time": g.get("time"), "remind": int(bool(g.get("remind"))),
+                "start": g.get("start"), "repeat": repeat_rule(g) if g.get("repeat") else None, "times": g.get("times"),
+                "planned_end": g.get("planned_end"), "last_spawned": g.get("last_spawned")}
+        db.execute(f"INSERT INTO goals(id, created_at, {', '.join(cols)}) VALUES(?,?{',?' * len(cols)})"
+                   f" ON CONFLICT(id) DO UPDATE SET {', '.join(f'{c} = excluded.{c}' for c in cols)}",
+                   (g["id"], local_iso(g.get("created")) or now_iso(), *cols.values()))
+
+    @staticmethod
     def put_setting(db, key: str, value) -> None:
         db.execute("INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                    (key, json.dumps(value)))
@@ -575,6 +639,7 @@ class HistoryLog:
         with self.transaction() as tx:
             self._diff_tasks(tx, before["tasks"], after["tasks"], source, dropped)
             self._diff_routines(tx, before["routines"], after["routines"], source)
+            self._diff_goals(tx, before["goals"], after["goals"], source)
             for key in sorted(set(before["settings"]) | set(after["settings"])):
                 old, new = before["settings"].get(key), after["settings"].get(key)
                 if old == new:
@@ -703,6 +768,29 @@ class HistoryLog:
                 self.event(tx, "routine", rid, "deleted", source)
                 tx.execute("UPDATE routines SET deleted_at = ? WHERE id = ?", (now_iso(), rid))
 
+    def _diff_goals(self, tx, before: dict, after: dict, source: str) -> None:
+        for gid, g in after.items():
+            old = before.get(gid)
+            if old == g:
+                continue
+            known = old is None and tx.execute("SELECT 1 FROM goals WHERE id = ?", (gid,)).fetchone()
+            self.put_goal(tx, g)
+            if known:
+                self.event(tx, "goal", gid, "restored", source)
+                tx.execute("UPDATE goals SET deleted_at = NULL WHERE id = ?", (gid,))
+            elif old is None:
+                self.event(tx, "goal", gid, "created", source, changes=g)
+            else:
+                edits = {k: [old.get(k), g[k]] for k in g if k not in GOAL_QUIET and old.get(k) != g[k]}
+                if edits:
+                    self.event(tx, "goal", gid, "edited", source, changes=edits)
+                if bool(old.get("completed")) != bool(g.get("completed")):
+                    self.event(tx, "goal", gid, "completed" if g.get("completed") else "reopened", source)
+        for gid in before:
+            if gid not in after:
+                self.event(tx, "goal", gid, "deleted", source)
+                tx.execute("UPDATE goals SET deleted_at = ? WHERE id = ?", (now_iso(), gid))
+
     def close_days(self, state: dict, today: date) -> set[str]:
         """The board is moving to `today`: record what happened on the day it showed until now, and
         estimate the days in between when LockIN didn't run at all. Returns the ids of routine tasks
@@ -810,7 +898,7 @@ class HistoryLog:
         sql = """
             SELECT d.day, d.task_id, d.routine_id, d.outcome, d.overdue_days, d.estimated,
                    COALESCE(t.title, r.title, '?') AS title, COALESCE(t.priority, r.priority, 2) AS priority,
-                   COALESCE(t.time, r.time) AS time, COALESCE(t.kind, 'routine') AS kind
+                   COALESCE(t.time, r.time) AS time, COALESCE(t.kind, 'routine') AS kind, t.goal_id
             FROM task_days d
             LEFT JOIN tasks t ON t.id = d.task_id
             LEFT JOIN routines r ON r.id = d.routine_id
