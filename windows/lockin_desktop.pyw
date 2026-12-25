@@ -1583,18 +1583,21 @@ class App:
         return max(0, self.content_h - self.cv.winfo_height())
 
     def on_wheel(self, e):
-        if self.modal or self.popover:
-            return
         self.wheel(e.delta)
 
     def poll_wheel(self):
         """Scroll by whatever the wheel hook has gathered since the last look (every 8 ms)."""
         d = self.wheel_hook.take()
-        if d and not self.modal and not self.popover:
+        if d:
             self.wheel(d)
         self.root.after(8, self.poll_wheel)
 
     def wheel(self, delta):
+        if self.popover:
+            return
+        if self.modal:
+            self.modal.wheel(delta)
+            return
         self.scroll_to(self.target - delta / 120 * px(110))
 
     def scroll_to(self, y):

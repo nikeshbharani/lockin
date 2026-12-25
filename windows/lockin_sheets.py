@@ -16,7 +16,8 @@ from lockin_widgets import THEME_NAMES, Btn, DayPicker, Field, Segmented, Switch
 # ═════════════════════════ in-app sheets ═════════════════════════
 
 class Sheet:
-    """A card in the middle of the window, over the dimmed board."""
+    """A card in the middle of the window, over the dimmed board. One taller than the window scrolls: with the
+    wheel, PgUp and PgDn, and by itself to the field you're in."""
     WIDTH = 440
     dismissable = True  # a click outside closes it
 
@@ -26,9 +27,12 @@ class Sheet:
         self.p = app.theme
         self.pal = lambda: self.p
         self.cv = tk.Canvas(app.root, bg=app.p.bg, highlightthickness=0, bd=0, takefocus=0)
-        self.body = tk.Frame(self.cv, bg=self.p.surf)
+        self.view = tk.Canvas(self.cv, bg=self.p.surf, highlightthickness=0, bd=0, takefocus=0)  # (clips the body)
+        self.body = tk.Frame(self.view, bg=self.p.surf)
+        self.top = self.over = 0  # how far it's scrolled, and can be
         self.build(self.body)
         self.layout()
+        self._reveal_on_focus(self.body)
         self.cv.place(relx=0.5, rely=0.5, anchor="center")
         tk.Misc.lift(self.cv)
         self.focus_first()
@@ -70,12 +74,49 @@ class Sheet:
         W, H = root.winfo_width(), root.winfo_height()
         pad = px(24)
         w = min(px(self.WIDTH), W - px(24))
-        self.cv.delete("all")
-        self.cv.create_window(pad, pad, window=self.body, anchor="nw", width=w - 2 * pad)
+        self.view.delete("all")
+        self.view.create_window(0, 0, window=self.body, anchor="nw", width=w - 2 * pad, tags="body")
         self.body.update_idletasks()
-        h = min(self.body.winfo_reqheight() + 2 * pad, H - px(24))
+        need = self.body.winfo_reqheight()
+        h = min(need + 2 * pad, H - px(24))
+        self.over = max(0, need - (h - 2 * pad))
         self.cv.config(width=w, height=h, bg=self.app.p.bg)
+        self.size = (w, h, need)
+        self.scroll(0)
+
+    def scroll(self, by):
+        """Move the body by this many pixels, as far as it goes, and draw the card (and the scroll bar) around it."""
+        self.top = max(0, min(self.top + by, self.over))
+        pad, (w, h, need) = px(24), self.size
+        self.view.coords("body", 0, -self.top)
+        self.cv.delete("all")
         rrect(self.cv, 0, 0, w, h, px(16), self.p.surf, self.app.p.bg, outline=self.p.line, bw=1)
+        self.cv.create_window(pad, pad, window=self.view, anchor="nw", width=w - 2 * pad, height=h - 2 * pad)
+        if self.over:
+            track = h - 2 * pad
+            thumb = max(px(30), track * track / need)
+            y = pad + (track - thumb) * self.top / self.over
+            rrect(self.cv, w - px(12), y, w - px(8), y + thumb, px(2), mix(self.p.surf, self.p.text, .25), self.p.surf)
+
+    def wheel(self, delta):
+        if self.over:
+            self.scroll(-delta / 120 * px(70))
+
+    def _reveal_on_focus(self, widget):
+        widget.bind("<FocusIn>", lambda e: self.reveal(e.widget), add="+")
+        for w in widget.winfo_children():
+            self._reveal_on_focus(w)
+
+    def reveal(self, widget):
+        """Scroll until this control is in view."""
+        if not self.over:
+            return
+        y = widget.winfo_rooty() - self.body.winfo_rooty()
+        room = self.size[1] - 2 * px(24)
+        if y - px(30) < self.top:  # (its label is above it)
+            self.scroll(y - px(30) - self.top)
+        elif y + widget.winfo_height() + px(10) > self.top + room:
+            self.scroll(y + widget.winfo_height() + px(10) - self.top - room)
 
     def focus_first(self):
         self.cv.focus_set()
@@ -90,6 +131,9 @@ class Sheet:
             return "break"
         if e.keysym in ("Return", "KP_Enter"):
             self.submit()
+            return "break"
+        if e.keysym in ("Prior", "Next") and self.over:
+            self.scroll((-1 if e.keysym == "Prior" else 1) * (self.size[1] - 2 * px(24) - px(40)))
             return "break"
         return None
 
@@ -522,6 +566,9 @@ class Shortcuts(Sheet):
     def key(self, e):
         if e.char == "?" or e.keysym == "F1":  # the key that opened it closes it too
             self.close()
+            return "break"
+        if e.keysym in ("Up", "Down"):  # nothing to pick here, so they scroll
+            self.scroll(px(-40) if e.keysym == "Up" else px(40))
             return "break"
         return super().key(e)
 
