@@ -25,7 +25,8 @@ for p in (HERE, HERE.parent / "shared"):
         sys.path.insert(0, str(p))
         break
 
-from lockin_core import PRIORITIES, DayEntry, DayRecord, Routine, Store, Task  # noqa: E402
+from lockin_core import (PRIORITIES, DayEntry, DayRecord, Routine, Store, Task, all_done_text,  # noqa: E402
+                         can_move_to_today, days_late, long_overdue)
 from lockin_core import History as UndoHistory  # noqa: E402
 from lockin_dates import day_name, upcoming_heading  # noqa: E402
 from lockin_goals import (Goal, GoalView, cannot_break, cannot_tick, done_text, last_tick, pace_text,  # noqa: E402
@@ -43,7 +44,7 @@ from lockin_widgets import THEMES, Art, Fonts, Segmented, clip, draw_switch, mix
 
 @dataclass
 class Row:
-    kind: str                # task, later, entry, routine, stuck, health, goal, step | goalhead, head, note, stats, empty | filters, heat, facts
+    kind: str                # task, overdue, later, entry, routine, stuck, health, goal, step | goalhead, head, note, stats, empty | filters, heat, facts
     item: object = None
     text: str = ""
     right: str = ""
@@ -58,7 +59,7 @@ class Row:
 
     @property
     def selectable(self) -> bool:
-        return self.kind in ("task", "later", "entry", "routine", "stuck", "health", "goal", "step")
+        return self.kind in ("task", "overdue", "later", "entry", "routine", "stuck", "health", "goal", "step")
 
 
 TABS = [("today", "Today"), ("routines", "Routines"), ("goals", "Goals"), ("insights", "Insights")]
@@ -360,14 +361,24 @@ class App:
         tid, title = t.id, t.title
         self.check_day()
         self.undo.do(f"{'tick' if just else 'untick'} “{title}”", lambda: self.store.toggle(tid))
-        left = sum(1 for x in self.store.today_tasks() if not x.done)
+        todo, late, _ = self.store.board()
         step = next((g for g in self.store.goals if g.id == t.goal_id), None)
         if just:
             self.flash(done_text(self.store, step) if step else
-                       "All done for today. Locked in. ✓" if left == 0 else f"Done · {left} to go", True)
+                       f"Done · {len(todo)} to go" if todo else all_done_text(late), True)
         else:
             self.flash(f"Reopened “{title}”", True)
         self.render()
+
+    def toggle_overdue(self):
+        self.set_setting("show_long_overdue", not self.store.settings.get("show_long_overdue"))
+        self.render()
+
+    def to_today(self, tasks: list[Task]):
+        """Overdue tasks that are for today after all."""
+        what = f"“{tasks[0].title}”" if len(tasks) == 1 else f"{len(tasks)} overdue tasks"
+        ids = [t.id for t in tasks]
+        self.do(f"move {what} to today", lambda: self.store.move_to_today(ids), f"Moved {what} to today")
 
     def delete_task(self, t: Task):
         tid = t.id
@@ -570,19 +581,20 @@ class App:
         today = date.today()
         p, rows = self.p, []
         if self.view == "today":
-            tasks = self.store.today_tasks()
-            open_ = [t for t in tasks if not t.done]
-            done = [t for t in tasks if t.done]
-            if not tasks:
+            open_, late, done = self.store.board(today)
+            if not (open_ or late or done):
                 rows.append(Row("empty", text="Nothing on today",
                                 sub="Add a task, or set up a routine\nthat lands here by itself.", right="+  New task"))
                 return rows
             sort = self.store.settings.get("sort", "priority")
             rows.append(Row("head", text=f"To do  ·  {len(open_)}", right=f"Sort: {sort.title()}  ⇅",
                             action=self.toggle_sort))
-            if not open_:
+            if not open_ and done:
                 rows.append(Row("note", text="All done for today. Locked in. ✓", color=p.ok))
             rows += [Row("task", t) for t in open_]
+            if late:
+                rows.append(Row("overdue", late))
+                rows += [Row("task", t) for t in late.tasks] if late.shown else []
             if done:
                 shown = self.store.settings.get("show_done", False)
                 rows.append(Row("head", text=f"Done  ·  {len(done)}", right="Hide  ▴" if shown else "Show  ▾",
@@ -1006,10 +1018,9 @@ class App:
         cv.create_text(mx, y + size / 2 - vc(f.bold), text=date_text, font=f.bold, fill=p.muted, anchor="w")
 
         # tasks left, big; the streak as a pill on the right of the same line
-        tasks = self.store.today_tasks()
-        done = sum(t.done for t in tasks)
-        left = len(tasks) - done
-        if not tasks:
+        done, planned = self.store.progress(today)
+        left = planned - done
+        if not planned:
             big, big_col, small = "Nothing planned", p.text, "Add a task to get going"
         elif left == 0:
             big, big_col, small = "All done", p.ok, f"{done} done · locked in"
@@ -1038,8 +1049,8 @@ class App:
         by = ty + f.title.metrics("linespace") + px(10)
         bh = px(6)
         rrect(cv, mx, by, W - mx, by + bh, bh // 2, p.surf2, p.bg)
-        if tasks and done:
-            fw = max(bh, (W - 2 * mx) * done / len(tasks))
+        if done:
+            fw = max(bh, (W - 2 * mx) * done / planned)
             rrect(cv, mx, by, mx + fw, by + bh, bh // 2, p.ok if left == 0 else p.accent, p.bg)
         h = by + bh + px(16)
         if int(cv["height"]) != h:
@@ -1206,10 +1217,13 @@ class App:
 
     def task_meta(self, t: Task, later: bool):
         p = self.p
-        today = date.today().isoformat()
+        today = date.today()
         # the ring's colour already shows the priority: only High is named, so it stands out
         meta = [("High", p.faint if t.done else p.high)] if t.priority == 1 else []
-        if t.date < today and not t.done:
+        if long_overdue(t, today):  # it's listed under Long overdue, so how long
+            n = days_late(t, today)
+            meta.append((f"{n} day{'s' * (n != 1)} late", p.high))
+        elif t.date < today.isoformat() and not t.done:
             meta.append(("Overdue", p.high))
         if t.routine_id:
             meta.append(("Routine", p.faint if t.done else p.muted))
@@ -1221,6 +1235,22 @@ class App:
 
     def draw_task(self, row, y, tag, state, zone):
         return self._task_card(row, y, tag, state, zone, later=False)
+
+    def draw_overdue(self, row, y, tag, state, zone):
+        """The line the long overdue tasks fold into: a click opens or closes it, the button moves them all to today."""
+        p, f, cv, late = self.p, ui.f, self.cv, row.item
+        x0, x1, h = self.mx, self.W - self.mx, px(44)
+        fill = self.card_fill(state)
+        self.card(y, y + h, state, tag)
+        cy = y + h / 2
+        cv.create_text(x0 + px(16), cy - vc(f.small_b), text=f"{'▾' if late.shown else '▸'}  Long overdue  ·  {len(late.tasks)}",
+                       font=f.small_b, fill=p.high, anchor="w", tags=tag)
+        label = "Move all to today" if len(late.tasks) > 1 else "Move to today"
+        bx0, bx1 = x1 - px(12) - f.small_b.measure(label) - px(20), x1 - px(12)
+        row.hit = (bx0, bx1)
+        rrect(cv, bx0, cy - px(13), bx1, cy + px(13), px(8), mix(fill, p.text, .16 if zone == "move" else .07), fill, tags=tag)
+        cv.create_text((bx0 + bx1) / 2, cy - vc(f.small_b), text=label, font=f.small_b, fill=p.text, tags=tag)
+        return h
 
     def draw_later(self, row, y, tag, state, zone):
         return self._task_card(row, y, tag, state, zone, later=True)
@@ -1706,6 +1736,8 @@ class App:
             return None
         if row.kind in ("task", "later"):
             return "check" if x < x0 + px(56) else "body"
+        if row.kind == "overdue":
+            return "move" if row.hit and row.hit[0] <= x < row.hit[1] else "body"
         if row.kind == "routine":
             return "switch" if x > x1 - px(76) else "body"
         if row.kind == "entry":
@@ -1790,6 +1822,11 @@ class App:
                 self.toggle(row.item)
             elif zone == "body":
                 self.edit(row.item)
+        elif row.kind == "overdue":
+            if zone == "move":
+                self.to_today(row.item.tasks)
+            elif zone == "body":
+                self.toggle_overdue()
         elif row.kind == "later":
             if zone == "check":
                 self.not_due(row.item)
@@ -1873,10 +1910,14 @@ class App:
             items = [None if row.kind == "later" else
                      ("Mark not done" if it.done else "Mark done", lambda: self.toggle(it), None),
                      None if row.kind == "later" else ("Done on…", lambda: self.done_back(it), None),
+                     ("Move to today", lambda: self.to_today([it]), None) if can_move_to_today(it, date.today()) else None,
                      ("Edit…", lambda: self.edit(it), None)]
             items += [(("✓  " if it.priority == k else "     ") + f"{n} priority",
                        lambda k=k: self.set_priority(it, k), None) for k, n in PRIORITIES.items()]
             items.append(("Delete", lambda: self.delete_task(it), p.high))
+        elif row.kind == "overdue":
+            items = [("Hide" if it.shown else "Show", self.toggle_overdue, None),
+                     ("Move all to today", lambda: self.to_today(it.tasks), None)]
         elif row.kind == "stuck":
             t = it.task
             items = [("Mark done", lambda: self.toggle(t), None), ("Tomorrow", lambda: self.tomorrow(t), None),
@@ -2085,6 +2126,23 @@ class App:
         if cur is None:
             return None
         it = cur.item
+        if cur.kind == "overdue":
+            if ch in (" ", "x", "e") or ks in ("space", "Return", "KP_Enter"):
+                self.kb = True
+                self.toggle_overdue()
+                self.ensure_visible()
+                return "break"
+            if ch == "m":
+                self.to_today(it.tasks)
+                return "break"
+            return None
+        if ch == "m" and cur.kind == "task":
+            if can_move_to_today(it, date.today()):
+                self.to_today([it])
+            else:
+                self.flash("That one isn't overdue" if it.done or it.date >= date.today().isoformat() else
+                           "A goal's step keeps its day, so the goal can catch up")
+            return "break"
         if ch in (" ", "x") or ks == "space":
             self.kb = True
             if cur.kind == "task":

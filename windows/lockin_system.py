@@ -120,8 +120,8 @@ class Widget:
         W = px(self.WIDTH)
         pad = px(16)
         self.zones = []
-        tasks = self.app.store.today_tasks()
-        left = [t for t in tasks if not t.done]
+        left, late, done = self.app.store.board()
+        tasks = left + done
         y = px(12)
         hh = px(30)
         cv.create_text(pad, y + hh / 2 - vc(f.bold), text="LockIN", font=f.bold, fill=p.accent, anchor="w")
@@ -169,6 +169,9 @@ class Widget:
         if len(left) > self.MAX:
             cv.create_text(pad, y + px(12), text=f"+{len(left) - self.MAX} more · open LockIN to see them",
                            font=f.small, fill=p.muted, anchor="w")
+            y += px(26)
+        if late:
+            cv.create_text(pad, y + px(12), text=f"{len(late.tasks)} long overdue", font=f.small, fill=p.high, anchor="w")
             y += px(26)
         y += px(10)
         cv.configure(width=W, height=y)

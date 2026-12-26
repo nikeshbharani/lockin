@@ -209,6 +209,39 @@ def sort_tasks(tasks: list[Task], mode: str = "priority") -> list[Task]:
     return sorted(tasks, key=key)
 
 
+LONG_OVERDUE_DAYS = 7
+
+
+def days_late(t: Task, today: date) -> int:
+    return max(0, (today - date.fromisoformat(t.date)).days)
+
+
+def can_move_to_today(t: Task, today: date) -> bool:
+    """An overdue task. A goal's step can't be moved: the goal counts from its day to catch up."""
+    return not t.done and not t.goal_id and t.date < today.isoformat()
+
+
+def long_overdue(t: Task, today: date) -> bool:
+    """Overdue for so long that Today keeps it apart, under Long overdue. A goal's step never is: it's what the
+    goal is waiting for, one at a time."""
+    return can_move_to_today(t, today) and days_late(t, today) >= LONG_OVERDUE_DAYS
+
+
+@dataclass
+class LongOverdue:
+    """The line on Today that the long overdue tasks fold into."""
+    tasks: list[Task]
+    shown: bool = False        # unfolded: the tasks are listed under it
+    id: str = "long_overdue"
+    title: str = "Long overdue"
+    done: bool = False
+
+
+def all_done_text(late: LongOverdue | None) -> str:
+    """Said when the last of today's tasks is ticked."""
+    return f"Today's are done · {len(late.tasks)} long overdue" if late else "All done for today. Locked in. ✓"
+
+
 def sort_routines(routines: list[Routine], mode: str = "time") -> list[Routine]:
     """'time': earliest first, untimed after, then priority. 'priority': High->Low, then time. Paused ones keep
     their place among the rest, so pausing or resuming never moves anything."""
@@ -450,10 +483,26 @@ class Store(GoalEdits):
     def today_tasks(self, today: date | None = None, mode: str | None = None) -> list[Task]:
         ts = (today or date.today()).isoformat()
         # today's tasks, anything still open from earlier days, and anything ticked today (so a task that
-        # carried over and was finished today moves to Done instead of vanishing)
+        # carried over and was finished today moves to Done instead of vanishing). Long overdue ones come last.
         items = [t for t in self.tasks
                  if t.date == ts or (t.date < ts and not t.done) or (t.done and t.done_on == ts)]
-        return sort_tasks(items, mode or self.settings.get("sort", "priority"))
+        items = sort_tasks(items, mode or self.settings.get("sort", "priority"))
+        day = today or date.today()
+        return sorted(items, key=lambda t: 2 if t.done else 1 if long_overdue(t, day) else 0)
+
+    def board(self, today: date | None = None) -> tuple[list[Task], LongOverdue | None, list[Task]]:
+        """Today in its three parts: what's to do, the long overdue tasks (None if there are none), what's done."""
+        today = today or date.today()
+        tasks = self.today_tasks(today)
+        late = [t for t in tasks if long_overdue(t, today)]
+        return ([t for t in tasks if not t.done and not long_overdue(t, today)],
+                LongOverdue(late, bool(self.settings.get("show_long_overdue"))) if late else None,
+                [t for t in tasks if t.done])
+
+    def progress(self, today: date | None = None) -> tuple[int, int]:
+        """(done, planned) today. Long overdue tasks aren't planned for today, until one is moved to it or ticked."""
+        todo, _, done = self.board(today)
+        return len(done), len(todo) + len(done)
 
     HISTORY_DAYS = 30
 
@@ -633,6 +682,12 @@ class Store(GoalEdits):
                         t.reminded = False
                     if t.goal_id:
                         self._edit_goal_task(t, kw)
+
+    def move_to_today(self, task_ids: list[str]) -> None:
+        """Overdue tasks that are for today now."""
+        with self.editing():
+            for task_id in task_ids:
+                self.update_task(task_id, date=today_str())
 
     def delete_task(self, task_id: str) -> None:
         with self.editing():

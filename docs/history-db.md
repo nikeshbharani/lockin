@@ -164,7 +164,7 @@ can have as many as you like.
 
 | Column | Example | What it's for |
 |---|---|---|
-| `key` | `sort` | The setting: `sort`, `routine_sort`, `date_order`, `kept` (stuck tasks taken off Insights' list with "Keep it", each with the day it comes back), and on Windows `theme`, `show_done`, `close_to_widget`, `widget_pos`. |
+| `key` | `sort` | The setting: `sort`, `routine_sort`, `date_order`, `kept` (stuck tasks taken off Insights' list with "Keep it", each with the day it comes back), `show_long_overdue`, and on Windows `theme`, `show_done`, `close_to_widget`, `widget_pos`. |
 | `value` | `"time"` | Its value, as JSON. |
 
 ### `goals`

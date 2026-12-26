@@ -142,10 +142,12 @@ def print_goals(store: Store) -> None:
 def waybar(store: Store) -> None:
     store.refresh_day()
     tasks = store.today_tasks()
-    left = [t for t in tasks if not t.done]
+    left, late, _ = store.board()  # (the long overdue ones are only in the tooltip)
     nxt = next(iter(left), None)
-    text = f"🔒 {len(tasks) - len(left)}/{len(tasks)}" + (f" · {nxt.title[:24]}" if nxt else "")
-    tip = "\n".join(f"{'✓' if t.done else '•'} {t.time or '     '}  {t.title}" for t in tasks) or "Nothing today"
+    done, planned = store.progress()
+    text = f"🔒 {done}/{planned}" + (f" · {nxt.title[:24]}" if nxt else "")
+    tip = "\n".join(f"{'✓' if t.done else '•'} {t.time or '     '}  {t.title}"
+                    + ("  (long overdue)" if late and t in late.tasks else "") for t in tasks) or "Nothing today"
     text, tip = html.escape(text, quote=False), html.escape(tip, quote=False)  # Waybar reads both as Pango markup
     print(json.dumps({"text": text, "tooltip": tip, "class": "done" if not left else "pending"}))
 

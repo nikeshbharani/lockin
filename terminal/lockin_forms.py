@@ -484,7 +484,8 @@ def validate_routine(v: dict, routine: Routine | None = None, order: str = "dmy"
 SHORTCUTS = [
     [("Tasks and routines", [("a", "add"), ("Space", "done · routine on/off"),
                              ("Backspace", "done on an earlier day"), ("Enter  e", "edit"),
-                             ("d", "delete"), ("p", "change priority"), ("s", "sort by priority/time"),
+                             ("d", "delete"), ("p", "change priority"), ("m", "move overdue to today"),
+                             ("s", "sort by priority/time"),
                              ("u  r", "undo · redo")]),
      ("Move", [("↑ ↓  j k", "one row"), ("PgUp PgDn", "a screenful"), ("Home End", "first · last (g G)")]),
      ("Goals", [("Enter  Esc", "open a goal · back"), ("a  b", "add a step · break one down"),

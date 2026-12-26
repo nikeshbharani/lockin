@@ -647,6 +647,7 @@ SHORTCUTS = [
         ("Enter  ·  E", "Edit"),
         ("D  ·  Delete", "Delete"),
         ("P", "Next priority"),
+        ("M", "Overdue: move it to today (on the Long overdue line, all of them)"),
     ]),
     ("On Goals", [
         ("Enter  ·  Esc", "Open a goal · back to the list"),

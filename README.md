@@ -28,6 +28,9 @@ An Android version is planned.
   to the board. Delete it and it stays gone for the day; it comes back on the next matching day.
 - Unfinished routine tasks from yesterday disappear (today's copy replaces them).
   Unfinished **one-off** tasks carry over and are marked **overdue**.
+- From 7 days late, they fold into one line under the rest, **Long overdue (3)**, so they don't bury the day. Open it to
+  tick or edit them, or move one or all of them to today. They count towards the day's progress once they're ticked or
+  moved. A goal's step never goes there.
 - Finished tasks sink to the bottom. Priority sort: High → Medium → Low, then by time.
   Time sort: earliest first, untimed tasks after.
 - Routines sort the same two ways, by time to begin with. A paused routine keeps its place in the list.
@@ -113,6 +116,7 @@ third, ticked and struck through.
 | `l` | upcoming: tasks for later days | the same (`Esc` comes back here) |
 | `s` | switch sort: priority ↔ time | the same (sorted on its own) |
 | `p` | cycle priority | |
+| `m` | move an overdue task to today (on the **Long overdue** line: all of them; `Space` opens the line) | |
 | `Tab` / `Shift+Tab`, `1` to `4` | switch tab (Today → Routines → Goals → Insights, and round) | switch tab |
 | `↑↓` / `jk` | move (wraps around at the ends) | the same |
 | mouse wheel, trackpad | scroll (stops at the ends) | the same |
@@ -249,7 +253,7 @@ Data: `~/.local/share/lockin/lockin.db` (set `LOCKIN_HOME` to use another folder
 **Use**
 - The top shows the day and date, how many tasks are to go today, your streak and a progress bar.
   Finished tasks fold away under **Done · N** (click it to show them). A task's ring colour is its
-  priority; only High is also written out, and Overdue in red.
+  priority; only High is also written out, and Overdue in red. Click **Long overdue · N** to see those tasks, or its button to move them all to today.
 - Four tabs: **Today**, **Routines**, **Goals** (see [Goals](#goals)) and **Insights** (see [Insights](#insights)).
   On Goals, click a goal to open it. In there, the ring marks the step on Today done, a click on the rest edits a step,
   and right-click breaks one down, adds one after it, moves or deletes it. On Insights, hover over a
@@ -288,6 +292,7 @@ Data: `~/.local/share/lockin/lockin.db` (set `LOCKIN_HOME` to use another folder
 | `Enter` / `e` | edit |
 | `d` / `Delete` | delete (a routine asks first) |
 | `p` | cycle priority |
+| `m` | move an overdue task to today (on the **Long overdue** line: all of them; `Space` opens the line) |
 | `s` | switch sort: priority ↔ time (Today and Routines, each on its own) |
 | `Ctrl+Z`, `Ctrl+Y` / `Ctrl+Shift+Z` | undo / redo (last 5 changes) |
 | `u` / `h` | Upcoming / History (again or `Esc` goes back) |
@@ -336,7 +341,8 @@ and several processes at once. `test_lockin_core` covers parsing, every repeat r
 sorting, reminders and undo. `test_lockin_history` covers the record: events for every kind of change,
 closing a day (done, missed, carried, paused), estimated days, the yearly backup and export.
 `test_lockin_done_on` covers finishing a task on an earlier day, and undoing it. `test_lockin_goals` covers goals: which step
-is on Today, repeats, levels, pace, deadlines and older databases. `test_lockin_insights` covers
+is on Today, repeats, levels, pace, deadlines and older databases. `test_lockin_today` covers the long overdue
+tasks on Today. `test_lockin_insights` covers
 Insights: the shades, filters, streaks, rates, weekdays and timing. `test_lockin_terminal` covers the `lockin` commands: reminders, Waybar and what they refuse.
 
 ### End-to-end tests (terminal app)
@@ -352,9 +358,9 @@ python3 -m unittest tests.e2e_days                           # one file
 `e2e_board` covers adding, ticking, undo, "Done back then" and History. `e2e_forms` covers selecting text, long
 titles, Chinese and Japanese text and tiny windows. `e2e_days` covers midnight and days going by with the board open
 (LockIN is told a different date; see `tests/run_lockin.py`). `e2e_terminals` covers odd terminal types,
-`e2e_goals` the Goals tab, `e2e_insights` the Insights tab, `e2e_scrolling` scrolling against key presses, `e2e_install` the installer and `e2e_random` random keys
+`e2e_today` long overdue tasks, `e2e_goals` the Goals tab, `e2e_insights` the Insights tab, `e2e_scrolling` scrolling against key presses, `e2e_install` the installer and `e2e_random` random keys
 (`LOCKIN_E2E_SEED` replays a run).
 
-`e2e_windows_goals` drives the real Windows app, its window never shown, and has both apps open on the same data. It
-also runs on Linux, with a Python that has Tk and a display (it's skipped otherwise). How it looks still needs a real
+`e2e_windows_today` and `e2e_windows_goals` drive the real Windows app, its window never shown; the second has both apps
+open on the same data. They also run on Linux, with a Python that has Tk and a display (they're skipped otherwise). How it looks still needs a real
 Windows PC.

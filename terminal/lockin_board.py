@@ -8,7 +8,8 @@ import sys
 import time
 from datetime import date, timedelta
 
-from lockin_core import DayEntry, DayRecord, History, Routine, Store, Task
+from lockin_core import (DayEntry, DayRecord, History, LongOverdue, Routine, Store, Task, all_done_text,
+                         can_move_to_today, days_late, long_overdue)
 from lockin_dates import day_name, upcoming_heading
 from lockin_db import Damaged, NewerVersion, StorageError
 from lockin_forms import (Colors, DoneBack, Sheet, cp, edit_date, fit, put, routine_form, show_cursor, strike,
@@ -134,8 +135,9 @@ class App:
         return self.store.routine_sort if self.tab == 1 else self.store.settings.get("sort", "priority")
 
     def items(self):
-        if self.tab == 0:
-            return self.store.today_tasks()
+        if self.tab == 0:  # today's, the line for the long overdue ones (and those, if unfolded), then the finished
+            todo, late, done = self.store.board()
+            return todo + ([late] + (late.tasks if late.shown else []) if late else []) + done
         if self.tab in (self.GOALS, self.INSIGHTS):
             return []  # they keep their own
         return self.store.sorted_routines()
@@ -148,9 +150,8 @@ class App:
         today = date.today()
         put(s, 0, 0, " " * W, cp(Colors.BAR))
         put(s, 0, 1, "LockIN", cp(Colors.ACCENT_BAR) | curses.A_BOLD)
-        tasks_today = self.store.today_tasks()
-        done = sum(t.done for t in tasks_today)
-        prog, streak = f"{done}/{len(tasks_today)} done", self.store.streak(today)
+        done, planned = self.store.progress(today)
+        prog, streak = f"{done}/{planned} done", self.store.streak(today)
         # "2/11 done · 6-day streak" on the right. When narrow the date is shortened first, then the streak goes.
         full, short, tail = today.strftime("· %A %d %B"), today.strftime("· %a %d %b"), f" · {streak}-day streak"
         for day, end in ((full, tail), (short, tail), (full, ""), (short, ""), ("", "")):
@@ -159,7 +160,7 @@ class App:
                 break
         at, self.streak_shown = max(0, at), bool(end)
         put(s, 0, 8, day, cp(Colors.BAR))
-        put(s, 0, at, prog, cp(Colors.OK_BAR) if tasks_today and done == len(tasks_today) else cp(Colors.BAR))
+        put(s, 0, at, prog, cp(Colors.OK_BAR) if planned and done == planned else cp(Colors.BAR))
         if end:
             put(s, 0, at + len(prog), " · ", cp(Colors.BAR))
             put(s, 0, at + len(prog) + 3, end[3:], cp(Colors.ACCENT_BAR if streak else Colors.BAR))  # no streak: grey
@@ -220,7 +221,7 @@ class App:
         elif self.tab == self.INSIGHTS:
             put(s, H - 1, 1, self.insights.hints(W - 2, today), cp(Colors.DIM))
         else:
-            put(s, H - 1, 1, self.key_hints(W - 2), cp(Colors.DIM))
+            put(s, H - 1, 1, self.key_hints(W - 2, items[sel] if items else None), cp(Colors.DIM))
         s.noutrefresh()
         curses.doupdate()
 
@@ -228,6 +229,8 @@ class App:
     HINTS = {
         "today": ["a add", "␣ done", "Bksp done earlier", "e edit", "d delete", "u/r undo/redo", "s sort", "h history",
                   "l upcoming", "Tab routines", "? keys", "q quit"],
+        "overdue": ["␣ show/hide", "m move all to today", "a add", "u/r undo/redo", "s sort", "h history", "l upcoming",
+                    "? keys", "q quit"],
         "routines": ["a add", "e edit", "␣ on/off", "d delete", "u/r undo/redo", "s sort", "h history", "l upcoming",
                      "Tab goals", "? keys", "q quit"],
         "history": ["↑↓ scroll", "␣ reopen · mark done", "u/r undo/redo", "h/Esc back", "? keys", "q quit"],
@@ -236,8 +239,12 @@ class App:
     DROP = ["↑↓ move", "↑↓ scroll", "e edit", "s sort", "Tab routines", "Tab goals", "Bksp done earlier", "u/r undo/redo",
             "l upcoming", "h history", "a add", "d delete"]
 
-    def key_hints(self, width: int) -> str:
-        hints = list(self.HINTS[self.view if self.tab == 0 else "routines"])
+    def key_hints(self, width: int, cur=None) -> str:
+        on_today = self.tab == 0 and self.view == "today"
+        hints = list(self.HINTS["overdue" if on_today and isinstance(cur, LongOverdue) else
+                                self.view if self.tab == 0 else "routines"])
+        if on_today and isinstance(cur, Task) and can_move_to_today(cur, date.today()):
+            hints.insert(2, "m move to today")
         for h in self.DROP:
             if len("  ".join(hints)) <= width:
                 break
@@ -531,7 +538,8 @@ class App:
         done = [t for t in tasks if t.done]
         rows = bottom - top
         open_h = rows - self.done_height(rows)
-        row = lambda y, t, selected, W: self.draw_task(y, t, selected, W, today)
+        row = lambda y, t, selected, W: (self.draw_overdue if isinstance(t, LongOverdue) else self.draw_task)(
+            y, t, selected, W, today)
         if not tasks:
             empty = "Nothing on today. Press  a  to add a task."
         elif not open_:
@@ -545,6 +553,11 @@ class App:
         put(self.scr, y, 3, label, cp(Colors.OK) | curses.A_BOLD)
         self.draw_list(done, sel, y + 1, bottom, W, row,
                        "Finished tasks land here." if not done else "", offset=len(open_))
+
+    def draw_overdue(self, y, late: LongOverdue, selected: bool, W, today) -> None:
+        """The line the long overdue tasks fold into."""
+        attr = cp(Colors.SEL) if selected else cp(Colors.HIGH)
+        put(self.scr, y, 2, f"{'▾' if late.shown else '▸'} Long overdue ({len(late.tasks)})", attr)
 
     def draw_task(self, y, t: Task, selected: bool, W, today) -> None:
         sel_pair = cp(Colors.SEL) if selected else 0
@@ -576,8 +589,9 @@ class App:
             put(self.scr, y, x_remind, "◷", quiet)
         if t.routine_id:
             put(self.scr, y, x_routine, "⟳", quiet)
-        if overdue:
-            put(self.scr, y, x_overdue, "overdue", sel_pair if selected else cp(Colors.HIGH))
+        if overdue:  # (under Long overdue, how long)
+            text = f"{days_late(t, today)}d late" if long_overdue(t, today) else "overdue"
+            put(self.scr, y, x_overdue, text, sel_pair if selected else cp(Colors.HIGH))
 
     def draw_routine(self, y, r: Routine, selected: bool, W) -> None:
         sel_pair = cp(Colors.SEL) if selected else 0
@@ -651,6 +665,9 @@ class App:
             return True
         if self.tab in (self.GOALS, self.INSIGHTS) and self.view == "today":
             return True  # (they see to it that the key is for the item that was picked)
+        late = self.store.board()[1]
+        if self.tab == 0 and self.view == "today" and late and self.shown in {t.id for t in late.tasks}:
+            self.store.set_setting("show_long_overdue", True)  # it's long overdue now: don't fold it away under the key
         ids = [it.id for it in self.items()]
         if not (self.tab == 0 and self.view != "today") and self.shown in ids:
             self.sel[self.tab] = ids.index(self.shown)
@@ -762,6 +779,17 @@ class App:
             self.msg = f"Sorted by {self.sort}"
         elif cur is None:
             pass
+        elif isinstance(cur, LongOverdue):
+            if ch in (" ", "x", "\n", "\r", curses.KEY_ENTER):
+                self.store.set_setting("show_long_overdue", not cur.shown)
+            elif ch == "m":
+                self.to_today(cur.tasks)
+        elif ch == "m" and self.tab == 0:
+            if can_move_to_today(cur, date.today()):
+                self.to_today([cur])
+            else:
+                self.msg = "That one isn't overdue" if cur.done or cur.date >= date.today().isoformat() else \
+                    "A goal's step keeps its day, so the goal can catch up"
         elif ch in (" ", "x", "\n", "\r", curses.KEY_ENTER):
             if self.tab == 0:
                 if ch in ("\n", "\r", curses.KEY_ENTER):
@@ -770,11 +798,12 @@ class App:
                     just_ticked = not cur.done  # toggle() changes cur in place, so read it first
                     self.do(f"{'tick' if just_ticked else 'untick'} “{cur.title}”",
                             lambda: self.store.toggle(cur.id))
-                    left = sum(1 for t in self.store.today_tasks() if not t.done)
                     if just_ticked:
-                        if left:  # stay in the open list rather than jumping into Done
-                            self.sel[0] = min(self.sel[0], left - 1)
-                        self.msg = "All done for today. Locked in. ✓" if left == 0 else f"{left} left"
+                        n_open = sum(not it.done for it in self.items())
+                        if n_open:  # stay in the open list rather than jumping into Done
+                            self.sel[0] = min(self.sel[0], n_open - 1)
+                        todo, late, _ = self.store.board()
+                        self.msg = f"{len(todo)} left" if todo else all_done_text(late)
                         step = next((g for g in self.store.goals if g.id == cur.goal_id), None)
                         if step:
                             self.msg = done_text(self.store, step)
@@ -835,6 +864,13 @@ class App:
                             lambda: self.delete_routine(r))
         else:
             self.edit(r)
+
+    def to_today(self, tasks: list[Task]) -> None:
+        """Overdue tasks that are for today after all."""
+        what = f"“{tasks[0].title}”" if len(tasks) == 1 else f"{len(tasks)} overdue tasks"
+        ids = [t.id for t in tasks]
+        self.do(f"move {what} to today", lambda: self.store.move_to_today(ids))
+        self.msg = f"Moved {what} to today  (u to undo)"
 
     def delete(self, t: Task) -> None:
         """From Today or Upcoming. A goal's step only goes for the day: the goal still has it."""
