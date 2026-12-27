@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from statistics import median
 
 from lockin_dates import day_name
 from lockin_goals import pace_text
@@ -23,6 +24,7 @@ KINDS = [("all", "All"), ("routines", "Routines"), ("tasks", "Tasks"), ("goals",
 MOST_GOALS = 5  # listed one by one under the Goals filter
 MIN_WEEKS_FOR_WEEKDAYS = 3  # each weekday needs this many days with something due before it's compared
 MIN_TIMES = 5               # finished tasks with a time before "half done by" is worked out
+MIN_DAYS_FOR_USUAL = 7      # days with something due, of the last 30, before "Usual day" is worked out
 STUCK_DAYS = 3              # a one-off task still open this many days after its date is stuck
 STUCK_MOVES = 3             # ... and so is one moved to a later date this many times
 KEEP_DAYS = 7               # "Keep it" takes a stuck task off the list for this long
@@ -68,6 +70,7 @@ class Figures:
     week_due: int = 0
     best: tuple[str, int] | None = None     # the weekday with the highest share, and its %
     toughest: tuple[str, int] | None = None  # the lowest
+    usual: int | None = None   # tasks finished on a usual day, for "all": None when it's too soon to say, or none
     half_by: str | None = None  # by this time of day, half of the finished tasks were done
 
 
@@ -283,6 +286,12 @@ class Insights:
         f.rate = pct(sum(x.done for x in last30), sum(x.due for x in last30))
         enough = sum(1 for x in before if x.due) >= 7  # a trend from a couple of days says nothing
         f.rate_before = pct(sum(x.done for x in before), sum(x.due for x in before)) if enough else None
+
+        if key == "all":  # (one routine's would always be 0 or 1)
+            # the median, so one great or lost day doesn't move it; what was done on days LockIN didn't run isn't known
+            counts30 = [x.done for x in last30 if x.due and not x.estimated]
+            if len(counts30) >= MIN_DAYS_FOR_USUAL:
+                f.usual = int(median(counts30) + 0.5) or None
 
         monday = self.today - timedelta(days=self.today.weekday())
         week = [x for x in days if x.day >= monday]

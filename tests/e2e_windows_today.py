@@ -99,3 +99,24 @@ class LongOverdue(WindowsE2E):
         self.assertIn("3 long overdue", text)
         self.assertIn("0/2 done", text)
         self.assertNotIn("Old one", text)
+
+
+class UsualDay(WindowsE2E):
+    def test_in_insights_under_all_only(self):
+        for i in range(8):
+            for t in "abc":
+                self.app.store.add_task(f"{t}{i}", date=self.now.isoformat())
+            self.app.render()
+            self.click(f"a{i}", "check")
+            self.click(f"b{i}", "check")
+            self.app.store.delete_task(next(t.id for t in self.app.store.tasks if t.title == f"c{i}"))
+            if i == 6:
+                self.app.set_view("insights")
+                self.assertNotIn("Usual day", self.drawn())      # six full days
+                self.app.set_view("today")
+            self.go(1)
+        self.assertNotIn("Usual day", self.drawn())
+        self.app.set_view("insights")
+        self.assertRegex(self.drawn(), "Usual day.*2 done")
+        self.app.ins_filter("tasks")
+        self.assertNotIn("Usual day", self.drawn())

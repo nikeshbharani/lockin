@@ -73,7 +73,8 @@ The last tab, in both apps. A year of days as squares, a column a week with Mond
   Gym, Water plants".
 - **Under that**, for the filter: your streak and longest streak (a routine's skips the days it isn't due), the share
   done in the last 30 days and how it compares with the 30 before, this week so far, your best and toughest weekday
-  (after three weeks), the time of day by which half your tasks are done, and the year's total.
+  (after three weeks), how many tasks you finish on a usual day (under All: the median of the last 30 days, once 7 of
+  them had something due), the time of day by which half your tasks are done, and the year's total.
 
 **Needs a look**, at the bottom: **stuck tasks**, the one-off tasks that keep not getting done. A task is stuck when
 it's still open 3 days after its date, or when you've moved it to a later date 3 times (a move you undo doesn't
@@ -343,7 +344,7 @@ closing a day (done, missed, carried, paused), estimated days, the yearly backup
 `test_lockin_done_on` covers finishing a task on an earlier day, and undoing it. `test_lockin_goals` covers goals: which step
 is on Today, repeats, levels, pace, deadlines and older databases. `test_lockin_today` covers the long overdue
 tasks on Today. `test_lockin_insights` covers
-Insights: the shades, filters, streaks, rates, weekdays and timing. `test_lockin_terminal` covers the `lockin` commands: reminders, Waybar and what they refuse.
+Insights: the shades, filters, streaks, rates, weekdays, the usual day and timing. `test_lockin_terminal` covers the `lockin` commands: reminders, Waybar and what they refuse.
 
 ### End-to-end tests (terminal app)
 

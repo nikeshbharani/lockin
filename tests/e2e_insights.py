@@ -30,6 +30,28 @@ class Insights(E2E):
         return next((ln.strip() for ln in b.lines() if " · " in ln and "Show" not in ln and not ln.strip().startswith("LockIN")
                      and ln.strip().startswith(("Today", "Yesterday", "Mon", "Tue", "Wed", "Thu", "Sun"))), "")
 
+    def test_the_usual_day_under_all_only(self):
+        day = "2026-12-17"
+        for i in range(4):                          # up to the 20th: seven days are over once it's the 21st
+            self.home.set_day(day)
+            for t in "abc":
+                self.home.lockin("add", f"{t}{i}", "-p", "high")
+                self.home.lockin("done", self.home.number(f"{t}{i}"))
+            day = day_after(day)
+        b = self.open(cols=100, rows=40)
+        b.keys("4", pause=0.4)
+        self.assertIn("30 days", b.screen())
+        self.assertNotIn("Usual day", b.screen())   # six full days so far, and today isn't over
+        self.home.set_day(day)
+        b.keys("1", "4", pause=0.4)
+        self.assertIn("Usual day  3 done", b.screen())
+        self.assertIn("This week", b.screen())
+        b.keys("f", pause=0.4)
+        self.assertNotIn("Usual day", b.screen())
+        b.keys("1", pause=0.4)
+        self.assertNotIn("Usual", b.screen())       # Today stays clean
+        self.assertHealthy(b)
+
     def test_the_tab_and_its_days(self):
         b = self.open(cols=120, rows=30)
         b.keys("4", pause=0.4)

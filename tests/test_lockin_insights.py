@@ -266,6 +266,58 @@ class Weekdays(Base):
         self.assertEqual((self.insights().figures().best, self.insights().figures().toughest), (None, None))
 
 
+class UsualDay(Base):
+    def days(self, *done, first=1, due=8, **kw):
+        for n, k in enumerate(done, first):
+            for i in range(due):
+                self.put(ago(n), f"task {i}", "done" if i < k else "carried", **kw)
+
+    def usual(self, key="all"):
+        return self.insights().figures(key).usual
+
+    def test_the_middle_day_so_one_odd_day_does_not_move_it(self):
+        self.days(4, 4, 8, 4, 0, 4, 5)
+        self.assertEqual(self.usual(), 4)
+
+    def test_between_two_it_rounds_up(self):
+        self.days(2, 2, 2, 2, 3, 3, 3, 3)
+        self.assertEqual(self.usual(), 3)
+
+    def test_needs_seven_days_with_something_due(self):
+        self.days(3, 3, 3, 3, 3, 3)
+        self.assertIsNone(self.usual())
+        self.days(3, first=30)                       # the 30th day back still counts, the 31st doesn't
+        self.assertEqual(self.usual(), 3)
+
+    def test_older_days_and_days_lockin_did_not_run_are_left_out(self):
+        self.days(*[2] * 7)
+        self.days(*[0] * 9, first=8, estimated=1)
+        self.days(*[8] * 30, first=31)
+        self.assertEqual(self.usual(), 2)
+
+    def test_nothing_from_before_full_records(self):
+        self.since(ago(5))
+        self.days(*[3] * 10)
+        self.assertIsNone(self.usual())
+
+    def test_today_is_left_out(self):
+        self.days(*[1] * 6)
+        for i in range(5):
+            self.store.add_task(f"now {i}", date=TODAY.isoformat(), done=True, done_on=TODAY.isoformat())
+        self.assertIsNone(self.usual())
+
+    def test_never_says_none(self):
+        self.days(*[0] * 10)
+        self.assertIsNone(self.usual())
+
+    def test_only_under_all(self):
+        for n in range(1, 11):
+            self.put(ago(n), "Gym", routine="g")
+        self.assertEqual(self.usual(), 1)
+        for key in ("routines", "tasks", "routine:g", "goals"):
+            self.assertIsNone(self.usual(key), key)
+
+
 class Timing(Base):
     def test_half_done_by(self):
         for i, t in enumerate(["07:10", "08:00", "09:30", "13:00", "21:45"]):

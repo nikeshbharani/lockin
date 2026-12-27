@@ -653,6 +653,8 @@ class App:
             if f.best:
                 facts += [("Best day", f"{f.best[0]}  ·  {f.best[1]}%"),
                           ("Toughest day", f"{f.toughest[0]}  ·  {f.toughest[1]}%")]
+            if f.usual:
+                facts.append(("Usual day", f"{f.usual} done"))
             if f.half_by:
                 facts.append(("Half your tasks done by", f.half_by))
             facts.append(("Past year", f"{f.total} done" + (f" on {f.active_days} day{'s' * (f.active_days != 1)}"

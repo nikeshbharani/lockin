@@ -188,6 +188,8 @@ class InsightsTab:
         lines.append(("stat", "This week", f"{f.week_done} of {f.week_due} done" if f.week_due else "nothing due yet"))
         if f.best:
             lines.append(("stat", "Weekdays", f"best {f.best[0]} {f.best[1]}% · toughest {f.toughest[0]} {f.toughest[1]}%"))
+        if f.usual:
+            lines.append(("stat", "Usual day", f"{f.usual} done"))
         if f.half_by:
             lines.append(("stat", "Timing", f"half your tasks done by {f.half_by}"))
         lines.append(("gap",))
