@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import curses
+import time
 import unicodedata
 from datetime import date, timedelta
 
@@ -126,6 +127,93 @@ def put(win, y: int, x: int, text: str, attr: int = 0) -> None:
         pass
 
 
+class Mouse:
+    """Clicks and the wheel. What's drawn says what a click on it does: every draw() starts with clear() and then
+    calls on() for each spot. A spot's action gets the column inside it and whether it's a double-click; it may
+    return a key, which then does what it always does."""
+    DOUBLE = 0.4  # seconds between the clicks of a double-click
+    # the keys that a footer hint names
+    KEYS = {"␣": " ", "⏎": "\n", "Enter": "\n", "Esc": "\x1b", "Tab": "\t", "Bksp": "\x7f", "↑": curses.KEY_UP, "↓": curses.KEY_DOWN,
+            "←": curses.KEY_LEFT, "→": curses.KEY_RIGHT, "⇧↑": curses.KEY_SR, "⇧↓": curses.KEY_SF}
+    spots: list[tuple] = []
+    last = (0.0, -1, -1)  # the click before: when and where
+
+    @staticmethod
+    def start() -> None:
+        try:
+            curses.mousemask(curses.BUTTON1_PRESSED | curses.BUTTON4_PRESSED | curses.BUTTON5_PRESSED)
+            curses.mouseinterval(0)  # don't hold a press back to see if it becomes a click
+        except curses.error:
+            pass  # a terminal without a mouse
+
+    @classmethod
+    def clear(cls) -> None:
+        cls.spots = []
+
+    @classmethod
+    def on(cls, y: int, x: int, w: int, act, h: int = 1) -> None:
+        """Later spots lie over earlier ones."""
+        cls.spots.append((y, x, h, w, act))
+
+    @classmethod
+    def read(cls) -> tuple[int, object]:
+        """After KEY_MOUSE: (-1 or 1 for the wheel up or down, the key a click stands for)."""
+        try:
+            _, x, y, _, what = curses.getmouse()
+        except curses.error:
+            return 0, None
+        if what & curses.BUTTON4_PRESSED:
+            return -1, None
+        if what & curses.BUTTON5_PRESSED:
+            return 1, None
+        if not what & curses.BUTTON1_PRESSED:
+            return 0, None
+        now = time.monotonic()
+        double = now - cls.last[0] < cls.DOUBLE and cls.last[1:] == (y, x)
+        cls.last = (now, y, x)
+        for sy, sx, h, w, act in reversed(cls.spots):
+            if sy <= y < sy + h and sx <= x < sx + w:
+                return 0, act(x - sx, double)
+        return 0, None
+
+    @classmethod
+    def key(cls, y: int, x: int, text: str, key) -> None:
+        cls.on(y, x, vlen(text), lambda dx, double: key)
+
+    @classmethod
+    def hints(cls, y: int, x: int, text: str) -> None:
+        """A footer line of hints, "a add  u/r undo/redo  ←→ week": each is a button for its key."""
+        for hint in text.split("  "):
+            name, _, what = hint.partition(" ")
+            keys, words = name.split("/"), what.split("/")
+            if name.strip("⇧↑↓←→") == "":  # each arrow is its own
+                shift = "⇧" if name[:1] == "⇧" else ""
+                for i, ch in enumerate(name):
+                    if ch != "⇧":
+                        cls.key(y, x + i, ch, cls.KEYS[shift + ch])
+            elif len(keys) > 1 and len(keys) == len(words):  # u/r undo/redo
+                at, at_word = x, x + vlen(name) + 1
+                for k, word in zip(keys, words):
+                    cls.key(y, at, k, cls.KEYS.get(k, k))
+                    cls.key(y, at_word, word, cls.KEYS.get(k, k))
+                    at, at_word = at + vlen(k) + 1, at_word + vlen(word) + 1
+            else:
+                cls.key(y, x, hint, cls.KEYS.get(keys[0], keys[0]))
+            x += vlen(hint) + 2
+
+
+def save_cancel(win, h: int, w: int) -> None:
+    """A form's buttons, on its bottom edge."""
+    text = " Save · Cancel "
+    if w < len(text) + 8:
+        return
+    x = w - len(text) - 2
+    put(win, h - 1, x, text, cp(Colors.BAR))
+    y0, x0 = win.getbegyx()
+    Mouse.key(y0 + h - 1, x0 + x, " Save ", "\n")
+    Mouse.key(y0 + h - 1, x0 + x + 7, " Cancel ", "\x1b")
+
+
 class Field:
     def __init__(self, key, label, kind, value, options=None, visible=lambda f: True, hint="",
                  beside=False, placeholder="", help=""):
@@ -237,10 +325,32 @@ class Form:
                 put(win, y, vx + d * 6, f"{'●' if on else '○'}{DAY_NAMES[d]}", attr)
         return None
 
+    def click(self, f: Field, dx: int, double: bool):
+        """A click on a field's value, `dx` columns in: goes to it, and changes it if it isn't typed."""
+        self.go_to(f)
+        if f.kind == "text":
+            f.cursor = f.left + len(clip(f.value[f.left:], dx))
+            if double:  # all of it
+                f.mark, f.cursor = 0, len(f.value)
+        elif f.kind == "choice":
+            return curses.KEY_LEFT if dx < 2 else curses.KEY_RIGHT
+        elif f.kind == "toggle":
+            return " "
+        elif f.kind == "days" and dx < 7 * 6:
+            f.cursor = dx // 6
+            return " "
+        return None
+
+    def go_to(self, f: Field) -> None:
+        for other in self.fields:
+            other.mark = None
+        self.idx = self.shown().index(f)
+
     MIN_W = 16  # narrower than this, a form can't be drawn: it waits for the window to grow
 
     def draw(self, scr) -> None:
         H, W = scr.getmaxyx()
+        Mouse.clear()
         fields = self.shown()
         self.idx = min(self.idx, len(fields) - 1)
         w = min(64, W - 4)
@@ -292,6 +402,10 @@ class Form:
                 pos = self.draw_field(win, f, y, lx, lw, vx, vw, f is active_f)
                 if pos:
                     cursor_pos = (y0 + pos[0], x0 + pos[1])
+                if y < hh - 1:
+                    Mouse.on(y0 + y, x0 + lx, vx - lx, lambda dx, double, f=f: self.go_to(f))
+                    wide = {"choice": len(f.options[f.value][1]) + 4 if f.kind == "choice" else 0, "toggle": 7}.get(f.kind, vw)
+                    Mouse.on(y0 + y, x0 + vx, min(vw, wide), lambda dx, double, f=f: self.click(f, dx, double))
             y += gap
         for label, value in self.info:
             put(win, y, 2, f"{label:<10}", cp(Colors.BAR) | curses.A_DIM)
@@ -302,6 +416,7 @@ class Form:
             put(win, help_y - 1, 2, self.error[: w - 4], cp(Colors.HIGH_BAR) | curses.A_BOLD)
         help_text = active_f.help or "Enter save · Esc cancel · ↑↓ move · ←→ change · Space toggle"
         put(win, help_y, 2, help_text[: w - 4], cp(Colors.BAR) | curses.A_DIM)
+        save_cancel(win, hh, w)
         win.noutrefresh()
         if cursor_pos and cursor_pos[0] < y0 + hh - 1:
             try:
@@ -325,6 +440,10 @@ class Form:
                 # The board sets a 30 s input timeout (to notice midnight); in a form that just
                 # means "no key yet", so keep waiting instead of crashing.
                 continue
+            if ch == curses.KEY_MOUSE:
+                ch = Mouse.read()[1]
+                if ch is None:
+                    continue
             if ch == curses.KEY_RESIZE or self.too_small and ch != "\x1b":
                 continue  # (while it's too small to see, keys aren't typed blind)
             fields = self.shown()
@@ -496,7 +615,9 @@ SHORTCUTS = [
     [("Go to", [("Tab", "next tab (Shift: back)"), ("1 2 3 4", "straight to a tab"), ("h", "History"),
                 ("l", "Upcoming"), ("Esc", "back to the tab"), ("q", "quit")]),
      ("While typing in a form", [("↑ ↓  Tab", "other fields"), ("Shift+← →", "select text"), ("Ctrl+W", "delete a word"),
-                                 ("Ctrl+U", "clear the field"), ("Enter", "save"), ("Esc", "cancel")])],
+                                 ("Ctrl+U", "clear the field"), ("Enter", "save"), ("Esc", "cancel")]),
+     ("Mouse", [("Click", "pick · a box ticks"), ("2 clicks", "open or edit"), ("Wheel", "scroll"),
+                ("Shift+drag", "select text")])],
 ]
 
 
@@ -580,6 +701,8 @@ class Sheet:
 
     def draw(self, scr) -> None:
         H, W = scr.getmaxyx()
+        Mouse.clear()
+        Mouse.on(0, 0, W, lambda dx, double: "\x1b", H)  # a click closes it
         wide = W - 4 >= 2 * self.COL + 6
         cols = [self.lines(c) for c in SHORTCUTS] if wide else [self.lines(sum(SHORTCUTS, []))]
         n = max(map(len, cols))
@@ -626,6 +749,9 @@ class Sheet:
                 ch = scr.get_wch()
             except curses.error:
                 continue  # the input timeout: no key yet
+            if ch == curses.KEY_MOUSE:
+                turn, ch = Mouse.read()
+                self.top += 3 * turn
             if ch == curses.KEY_RESIZE:
                 redraw()
             elif ch in self.OPEN or ch in ("\x1b", "q", "Q", " ", "\n", "\r", curses.KEY_ENTER):
@@ -657,6 +783,9 @@ class DoneBack:
         self.day = max(self.first, min(self.today, self.day + timedelta(days=days)))
         self.text = ""
 
+    def pick(self, day: date) -> None:
+        self.day, self.text, self.error = day, "", ""
+
     def typed(self) -> None:
         """Follow what's typed so far, when it reads as a day that will do."""
         try:
@@ -673,6 +802,7 @@ class DoneBack:
 
     def draw(self, scr) -> None:
         H, W = scr.getmaxyx()
+        Mouse.clear()
         lines = self.lines()
         for drop in ("gap", "week", "pair", "text"):  # a short window keeps the date and the keys
             while len(lines) + 2 + (drop == "gap") > H and any(ln[0] == drop for ln in lines):
@@ -698,6 +828,7 @@ class DoneBack:
         put(win, 0, 2, fit(" Done back then ", max(0, w - 4)), cp(Colors.ACCENT_BAR) | curses.A_BOLD)
         room = max(0, w - 4)
         cursor, y = None, 1
+        top, left = win.getbegyx()
         for ln in lines:
             if y >= h - 1:
                 break
@@ -709,8 +840,10 @@ class DoneBack:
                     put(win, y, 12, fit(self.text, max(0, w - 15)).ljust(max(0, min(16, w - 15))), cp(Colors.BAR) | curses.A_UNDERLINE)
                     cursor = (y, min(w - 3, 12 + vlen(self.text)))
                 else:
-                    put(win, y, 12, fit(f"‹ {day_name(self.day, self.today)} · {days_ago(self.day, self.today)} ›", max(0, w - 14)),
-                        cp(Colors.BAR) | curses.A_REVERSE)
+                    text = fit(f"‹ {day_name(self.day, self.today)} · {days_ago(self.day, self.today)} ›", max(0, w - 14))
+                    put(win, y, 12, text, cp(Colors.BAR) | curses.A_REVERSE)
+                    Mouse.key(top + y, left + 12, "‹ ", curses.KEY_LEFT)
+                    Mouse.key(top + y, left + 12 + vlen(text) - 2, " ›", curses.KEY_RIGHT)
             elif ln[0] == "week":
                 for i in range(7):
                     d, x = ln[1] + timedelta(days=i), 12 + i * 5
@@ -721,6 +854,8 @@ class DoneBack:
                     put(win, y, x, f"{DAY_NAMES[i]:^4}", cp(Colors.BAR) | (0 if can else curses.A_DIM))
                     if y + 1 < h - 1:
                         put(win, y + 1, x, f"{d.day:^4}" if can else f"{'·':^4}", attr)
+                    if can:
+                        Mouse.on(top + y, left + x, 4, lambda dx, double, d=d: self.pick(d), 2)
                 y += 1
             elif ln[0] == "pair":
                 x = 4 + max(8, *(vlen(p[1]) for p in lines if p[0] == "pair"))
@@ -732,6 +867,7 @@ class DoneBack:
                 else:
                     put(win, y, 2, fit("←→ day · ↑↓ week · or type a date · Enter · Esc", room), cp(Colors.BAR) | curses.A_DIM)
             y += 1
+        save_cancel(win, h, w)
         win.noutrefresh()
         try:
             show_cursor(1 if cursor else 0)
@@ -751,6 +887,10 @@ class DoneBack:
                     ch = scr.get_wch()
                 except curses.error:
                     continue  # the input timeout: no key yet
+                if ch == curses.KEY_MOUSE:
+                    ch = Mouse.read()[1]
+                    if ch is None:
+                        continue
                 if ch == curses.KEY_RESIZE:
                     redraw()
                     continue

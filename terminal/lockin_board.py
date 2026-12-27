@@ -12,7 +12,7 @@ from lockin_core import (DayEntry, DayRecord, History, LongOverdue, Routine, Sto
                          can_move_to_today, days_late, long_overdue)
 from lockin_dates import day_name, upcoming_heading
 from lockin_db import Damaged, NewerVersion, StorageError
-from lockin_forms import (Colors, DoneBack, Sheet, cp, edit_date, fit, put, routine_form, show_cursor, strike,
+from lockin_forms import (Colors, DoneBack, Mouse, Sheet, cp, edit_date, fit, put, routine_form, show_cursor, strike,
                           task_form, validate_routine, validate_task, vlen)
 from lockin_goals import done_text
 from lockin_goals_tab import GoalsTab
@@ -31,8 +31,8 @@ def wrap(i: int, n: int) -> int:
 
 class Arrows:
     """Tells scrolling from pressing ↑ ↓, so that a list goes round for a key press but stops at its ends for the
-    wheel or trackpad. Terminals send scrolling as ↑ ↓ presses too, and asking for real mouse events instead would
-    stop the mouse from selecting text. What differs is the timing: scrolling comes as a rapid run, a press comes
+    wheel or trackpad. Where the terminal doesn't tell LockIN about the mouse (see Mouse), such as in tmux without
+    "mouse on" or after `lockin mouse off`, it sends scrolling as ↑ ↓ presses too. What differs is the timing: scrolling comes as a rapid run, a press comes
     alone. (A key held down is a rapid run as well, so it also stops at the end; the next press goes round.)"""
     KEYS = (curses.KEY_UP, curses.KEY_DOWN)
     RAPID = 0.08  # seconds between arrows: quicker than anyone taps, slower than scrolling or a held key
@@ -102,6 +102,8 @@ class App:
         self.hist_scroll = 0         # History: first visible line
         self.up_sel = 0              # Upcoming: selected task
         self.up_scroll = 0           # Upcoming: first visible line
+        self.tops = {}               # Today's two lists and Routines: the first row shown in each
+        self.boxed = None            # the id of the row whose box was clicked last
         self.shown = None            # the id of the task or routine selected on screen
         self.day = date.today()
         self._reminders: bool | None = None
@@ -146,6 +148,7 @@ class App:
     def draw(self) -> None:
         s = self.scr
         s.erase()
+        Mouse.clear()
         H, W = s.getmaxyx()
         today = date.today()
         put(s, 0, 0, " " * W, cp(Colors.BAR))
@@ -170,6 +173,7 @@ class App:
             # History and Upcoming belong to neither tab: no tab is highlighted while one is open
             current = i == self.tab and self.view == "today"
             put(s, 2, x, label, (curses.A_REVERSE | curses.A_BOLD | cp(Colors.ACCENT)) if current else cp(Colors.DIM))
+            Mouse.key(2, x, label, str(i + 1))
             x += len(label) + 1
         room = W - 2 - (x + 2)  # right of the tabs
         fitting = lambda *texts: next((t for t in texts if len(t) <= room), "")  # longest first
@@ -190,6 +194,7 @@ class App:
             name = "Priority" if self.sort == "priority" else "Time"
             info = fitting(f"Sort: {name}", name)
             put(s, 2, W - len(info) - 2, info, cp(Colors.DIM))
+            Mouse.key(2, W - len(info) - 2, info, "s")
         put(s, 3, 1, "─" * (W - 2), cp(Colors.DIM))
         items = self.items()
         self.names = self.store.goal_names()
@@ -208,20 +213,27 @@ class App:
             self.insights.draw(s, top, bottom, W, today)
         else:
             self.draw_list(items, sel, top, bottom, W, self.draw_routine,
-                           "No routines yet. Press  a  to add one (e.g. daily LeetCode at 7:00).")
+                           "No routines yet. Press  a  to add one (e.g. daily LeetCode at 7:00).", name="routines")
         put(s, H - 2, 1, "─" * (W - 2), cp(Colors.DIM))
         if self.reminders_off_warning():
             put(s, H - 2, 3, " Reminders are off · run: lockin install-timer ", cp(Colors.MED) | curses.A_BOLD)
         if self.confirm:
             put(s, H - 1, 1, self.confirm[0] + "  (y/n)", cp(Colors.HIGH) | curses.A_BOLD)
+            Mouse.clear()  # only the question can be clicked: y is yes, and anywhere else no
+            Mouse.on(0, 0, W, lambda dx, double: "n", H)
+            Mouse.key(H - 1, 1 + vlen(self.confirm[0]) + 2, "(y", "y")
         elif self.msg:
             put(s, H - 1, 1, self.msg, cp(Colors.HIGH) | curses.A_BOLD if self.msg_bad else cp(Colors.OK))
-        elif self.tab == self.GOALS:
-            put(s, H - 1, 1, self.goals.hints(W - 2), cp(Colors.DIM))
-        elif self.tab == self.INSIGHTS:
-            put(s, H - 1, 1, self.insights.hints(W - 2, today), cp(Colors.DIM))
+            Mouse.on(H - 1, 0, W, lambda dx, double: setattr(self, "msg", ""))  # a click brings the hints back
+            before, undo, _ = self.msg.partition("(u to undo)")
+            if undo:
+                Mouse.key(H - 1, 1 + vlen(before), undo, "u")
         else:
-            put(s, H - 1, 1, self.key_hints(W - 2, items[sel] if items else None), cp(Colors.DIM))
+            hints = self.goals.hints(W - 2) if self.tab == self.GOALS else \
+                self.insights.hints(W - 2, today) if self.tab == self.INSIGHTS else \
+                self.key_hints(W - 2, items[sel] if items else None)
+            put(s, H - 1, 1, hints, cp(Colors.DIM))
+            Mouse.hints(H - 1, 1, hints)
         s.noutrefresh()
         curses.doupdate()
 
@@ -252,6 +264,42 @@ class App:
                 hints.remove(h)
         return "  ".join(hints)
 
+    # ---- the mouse ----
+    def clicked(self, select, id_, enter="\n", box=False):
+        """What a click on a row does: `select` it, and a double-click opens it. On its box: a tick."""
+        def act(dx, double):
+            if box and double and id_ != self.boxed:
+                return None  # (the list moved up after the first click: this would tick the next task)
+            self.msg, self.boxed = "", id_ if box else None
+            select()
+            return " " if box else enter if double else None
+        return act
+
+    def click_row(self, y: int, W: int, select, id_, box: tuple[int, int], enter="\n") -> None:
+        Mouse.on(y, 0, W, self.clicked(select, id_, enter))
+        Mouse.on(y, *box, self.clicked(select, id_, box=True))
+
+    def mouse(self) -> bool:
+        turn, key = Mouse.read()
+        if turn and not self.confirm:
+            self.wheel(turn)
+        return True if key is None else self.handle(key)
+
+    def wheel(self, turn: int) -> None:
+        """Scrolls by moving the selection, stopping at the ends."""
+        def by(i, n):
+            return max(0, min(i + 3 * turn, n - 1))
+        if self.tab == 0 and self.view == "history":
+            self.hist_sel = by(self.hist_sel, len(self.history_tasks()))
+        elif self.tab == 0 and self.view == "upcoming":
+            self.up_sel = by(self.up_sel, len(self.upcoming_tasks()))
+        elif self.tab == self.GOALS:
+            self.goals.wheel(turn)
+        elif self.tab == self.INSIGHTS:
+            self.insights.wheel(turn, date.today())
+        else:
+            self.sel[self.tab] = by(self.sel[self.tab], len(self.items()))
+
     def history_lines(self, today: date) -> list[tuple]:
         """The History list as lines: ("summary", text), ("gap",), ("day", label, count), ("task", entry)."""
         days = self.store.history(today)
@@ -273,12 +321,14 @@ class App:
 
     def draw_history(self, top, bottom, W, today) -> None:
         self.hist_sel, self.hist_scroll = self.draw_days(
-            self.history_lines(today), self.hist_sel, self.hist_scroll, top, bottom, W, self.draw_done_task,
+            self.history_lines(today), "hist_sel", self.hist_scroll, top, bottom, W, self.draw_done_task,
             "Nothing here yet: finished tasks will show up by day.")
 
-    def draw_days(self, lines, sel, scroll, top, bottom, W, draw_row, empty) -> tuple[int, int]:
+    def draw_days(self, lines, which, scroll, top, bottom, W, draw_row, empty) -> tuple[int, int]:
         """A list of ("summary", text), ("gap",), ("day", name, right-hand text) and ("task", item) lines,
-        scrolled so the selected task (sel counts tasks only) stays on screen. Returns (sel, scroll) clamped."""
+        scrolled so the selected task stays on screen (self's `which` has its number, counting tasks only).
+        Returns (selected, scroll) clamped."""
+        sel = getattr(self, which)
         rows = bottom - top
         tasks = [i for i, ln in enumerate(lines) if ln[0] == "task"]
         if rows <= 0:
@@ -306,6 +356,9 @@ class App:
                     put(self.scr, y, max(2 + len(ln[1]) + 2, W - 4 - len(ln[2])), ln[2], cp(Colors.DIM))  # clear of the arrows
             elif ln[0] == "task":
                 draw_row(y, ln[1], scroll + i == at, W)
+                self.click_row(y, W, lambda n=tasks.index(scroll + i): setattr(self, which, n),
+                               scroll + i, (3, 5),
+                               " " if which == "hist_sel" else "\n")
         if scroll > 0:
             put(self.scr, top, W - 3, "▲", cp(Colors.DIM))
         if scroll + rows < len(lines):
@@ -327,7 +380,7 @@ class App:
 
     def draw_upcoming(self, top, bottom, W, today) -> None:
         self.up_sel, self.up_scroll = self.draw_days(
-            self.upcoming_lines(today), self.up_sel, self.up_scroll, top, bottom, W, self.draw_later_task,
+            self.upcoming_lines(today), "up_sel", self.up_scroll, top, bottom, W, self.draw_later_task,
             "Nothing scheduled. Give a task a later date (e.g. tomorrow) and it waits here.")
 
     def draw_later_task(self, y, t: Task, selected: bool, W) -> None:
@@ -489,9 +542,9 @@ class App:
         self.do(f"reopen “{t.title}”", lambda: self.store.toggle(t.id))
         self.msg = f"Reopened “{t.title}”: it's back on Today  (u to undo)"
 
-    def draw_list(self, items, sel, top, bottom, W, draw_row, empty="", offset=0) -> None:
+    def draw_list(self, items, sel, top, bottom, W, draw_row, empty="", offset=0, name="open") -> None:
         """Rows top..bottom-1, scrolled so the selection (global index sel; this list starts at
-        global index `offset`) stays visible."""
+        global index `offset`) stays visible, and otherwise as it was (`name` tells the lists apart)."""
         rows = bottom - top
         if rows <= 0:
             return
@@ -500,13 +553,23 @@ class App:
                 put(self.scr, top + min(1, rows - 1), max(1, (W - vlen(empty)) // 2), empty, cp(Colors.DIM))
             return
         local = sel - offset
-        start = max(0, local - rows + 1) if 0 <= local < len(items) else 0
+        start = self.tops.get(name, 0)
+        if 0 <= local < len(items):
+            start = max(local - rows + 1, min(start, local))
+        start = self.tops[name] = max(0, min(start, len(items) - rows))
         for i, it in enumerate(items[start:start + rows]):
             y = top + i
             selected = start + i == local
             if selected:
                 put(self.scr, y, 0, " " * W, cp(Colors.SEL))
             draw_row(y, it, selected, W)
+
+            def select(n=offset + start + i):
+                self.sel[self.tab] = n
+            if isinstance(it, LongOverdue):  # the whole line opens and closes it
+                Mouse.on(y, 0, W, self.clicked(select, it.id, box=True))
+            else:
+                self.click_row(y, W, select, it.id, (1, 5) if self.tab == 0 else (1, 3))
         if start > 0:
             put(self.scr, top, W - 2, "↑", cp(Colors.DIM))
         if start + rows < len(items):
@@ -552,7 +615,7 @@ class App:
         put(self.scr, y, 1, "──" + " " * len(label) + "─" * max(0, W - 5 - len(label)), cp(Colors.DIM))
         put(self.scr, y, 3, label, cp(Colors.OK) | curses.A_BOLD)
         self.draw_list(done, sel, y + 1, bottom, W, row,
-                       "Finished tasks land here." if not done else "", offset=len(open_))
+                       "Finished tasks land here." if not done else "", offset=len(open_), name="done")
 
     def draw_overdue(self, y, late: LongOverdue, selected: bool, W, today) -> None:
         """The line the long overdue tasks fold into."""
@@ -663,6 +726,10 @@ class App:
         self.check_day()
         if ch in ("q", "Q"):
             return True
+        if ch == curses.KEY_MOUSE:  # (what was clicked may have moved)
+            Mouse.read()
+            self.msg = "It's a new day, so the board has changed: click that again"
+            return False
         if self.tab in (self.GOALS, self.INSIGHTS) and self.view == "today":
             return True  # (they see to it that the key is for the item that was picked)
         late = self.store.board()[1]
@@ -713,6 +780,8 @@ class App:
                 self.sel[self.tab] = i
 
     def handle(self, ch) -> bool:
+        if ch == curses.KEY_MOUSE:
+            return self.mouse()
         items = self.items()
         self.sel[self.tab] = max(0, min(self.sel[self.tab], len(items) - 1))  # (in case the list got shorter)
         cur = items[self.sel[self.tab]] if items else None
@@ -1007,6 +1076,8 @@ def run_tui(store: Store) -> None:
     def main(scr):
         Colors.init()
         scr.keypad(True)
+        if store.settings.get("mouse") is not False:
+            Mouse.start()
         App(scr, store).run()
 
     store.source = "tui"

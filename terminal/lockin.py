@@ -6,6 +6,7 @@
   lockin add "Title" [-p high|med|low] [-t 7:30] [-d tomorrow] [-r]
   lockin done N               tick task number N from `lockin ls`
   lockin upcoming             print tasks scheduled for later days
+  lockin mouse [on|off]                  off: LockIN leaves the mouse to the terminal (default: on)
   lockin date-order [auto|dmy|mdy|ymd]   how typed dates like 5/12 are read (default: your region)
   lockin history              print the last 30 days
   lockin routines             list routines
@@ -187,6 +188,8 @@ def main(argv=None) -> None:
     sub.add_parser("upcoming", help="print tasks scheduled for later days")
     do = sub.add_parser("date-order", help="how typed dates like 5/12 are read: auto (your region), dmy, mdy or ymd")
     do.add_argument("order", nargs="?", choices=["auto", "dmy", "mdy", "ymd"])
+    mo = sub.add_parser("mouse", help="whether the board takes clicks (on), or leaves the mouse to the terminal (off)")
+    mo.add_argument("state", nargs="?", choices=["on", "off"])
     sub.add_parser("routines", help="list routines")
     sub.add_parser("goals", help="list goals: how far each is, and its next step")
     r = sub.add_parser("routine", help="add a routine")
@@ -255,6 +258,11 @@ def run_command(args) -> None:
             print(f"{'Not done' if was_done else 'Done'}: {t.title}")
         elif args.cmd == "history":
             print_history(store)
+        elif args.cmd == "mouse":
+            if args.state:
+                store.set_setting("mouse", False if args.state == "off" else None)
+            print("The mouse is off: dragging selects text, and only keys work the board." if store.settings.get("mouse") is False
+                  else "The mouse is on. Hold Shift to select text. Turn it off with: lockin mouse off")
         elif args.cmd == "date-order":
             if args.order:
                 store.set_date_order(args.order)

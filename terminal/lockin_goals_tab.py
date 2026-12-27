@@ -110,6 +110,8 @@ class GoalsTab:
         self.scroll = max(0, min(max(min(self.scroll, at[0] - (at[0] == 1)), at[-1] - n + 1), at[0], len(lines) - n)
                           if n > 1 else at[0])
         for y, ln in enumerate(lines[self.scroll:self.scroll + n], top):
+            if len(ln) > 1:
+                self.app.click_row(y, W, lambda g=ln[1]: setattr(self, "sel", g.id), ln[1].id, self.box(v, ln[1]) if ln[0] == "step" else (0, 0))
             if ln[0] == "goal":
                 self.draw_goal(scr, y, W, v, ln[1], ln[1] is cur)
             elif ln[0] == "next":
@@ -120,6 +122,17 @@ class GoalsTab:
             put(scr, top, W - 2, "↑", cp(Colors.DIM))
         if self.scroll + n < len(lines):
             put(scr, bottom - 1, W - 2, "↓", cp(Colors.DIM))
+
+    @staticmethod
+    def box(v: GoalView, s: Goal) -> tuple[int, int]:
+        """Where a step's box (or ▾) is: (column, width), a little wider than it's drawn."""
+        return 1 + 3 * (v.level[s.id] - 1), 3 if v.children(s.id) else 5
+
+    def wheel(self, turn: int) -> None:
+        rows = self.rows(self.store.goal_view())
+        if self.picked(rows):
+            self.at = max(0, min(self.at + turn * (3 if self.inside else 1), len(rows) - 1))
+            self.sel = rows[self.at].id
 
     @staticmethod
     def empty(scr, top, bottom, W, text) -> None:

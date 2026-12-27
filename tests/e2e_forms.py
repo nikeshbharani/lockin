@@ -36,9 +36,13 @@ class Selecting(E2E):
     def test_an_arrow_drops_the_selection(self):
         self.assertEqual(self.edit("Home", "S-End", "Left", text="X"), "Xone two three")
 
-    def test_mouse_is_left_to_the_terminal(self):
-        self.b.keys("e", pause=0.3)  # a form open, and the board: LockIN never takes the mouse
+    def test_mouse_off_leaves_it_to_the_terminal(self):
+        self.b.keys("q", pause=0.3)
+        self.assertIn("The mouse is off", self.home.lockin("mouse", "off").stdout)
+        self.b = self.open()
+        self.b.keys("e", pause=0.3)  # a form open, and the board: LockIN doesn't take the mouse
         self.assertEqual(self.b.tmux("display", "-p", "-t", self.b.session, "#{mouse_any_flag}").strip(), "0")
+        self.assertIn("The mouse is on", self.home.lockin("mouse", "on").stdout)
 
 
 class LongTitles(E2E):

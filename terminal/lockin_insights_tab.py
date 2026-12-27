@@ -10,7 +10,7 @@ from __future__ import annotations
 import curses
 from datetime import date, timedelta
 
-from lockin_forms import Colors, cp, fit, put, vlen
+from lockin_forms import Colors, Mouse, cp, fit, put, vlen
 from lockin_insights import HEALTH_DAYS, WEEKS, Health, Insights, change_stamp, day_text, month_marks, plural, trend_text, visible_weeks
 
 LABEL_W = 5   # "Mon  " left of the squares
@@ -153,6 +153,25 @@ class InsightsTab:
             return False
         return True
 
+    # ---------- the mouse ----------
+    def pick(self, n: int, item, double: bool):
+        self.sel, self.drawn = n, item.id
+        return "\n" if double else None
+
+    def pick_day(self, d: date) -> None:
+        self.cursor, self.sel = d, None
+
+    def show(self, key: str) -> None:
+        self.key = key
+
+    def wheel(self, turn: int, today: date) -> None:
+        """Through the list: down into it from the days, and up out of it."""
+        n = len(self.items(today))
+        if self.sel is None:
+            self.sel = 0 if turn > 0 and n else None
+        else:
+            self.sel = self.sel + turn if 0 <= self.sel + turn < n else self.sel if turn > 0 else None
+
     def hints(self, width: int, today: date) -> str:
         picked = self.selected(today)
         hints = list(self.HINTS if picked is None else self.HEALTH_HINTS if isinstance(picked, Health) else self.STUCK_HINTS)
@@ -231,6 +250,8 @@ class InsightsTab:
         self.scroll = max(0, min(self.scroll, len(lines) - rows))
         for n, ln in enumerate(lines[self.scroll:self.scroll + rows]):
             y = top + n
+            if ln[0] in ("stuck", "health"):
+                Mouse.on(y, 0, W, lambda dx, double, ln=ln: self.pick(ln[1], ln[2], double))
             if ln[0] == "totals":
                 self.draw_totals(scr, y, W, f)
             elif ln[0] == "stat":
@@ -310,6 +331,10 @@ class InsightsTab:
                 break
             text = fit(text, room)
             put(scr, y, x, text, (curses.A_REVERSE | curses.A_BOLD | cp(Colors.ACCENT)) if k == self.key else cp(Colors.DIM))
+            singles = [key for key, _ in fs if ":" in key]
+            if ":" in k:  # one routine or goal: on to the next
+                k = singles[(singles.index(k) + 1) % len(singles)]
+            Mouse.on(y, x, vlen(text), lambda dx, double, k=k or singles[0]: self.show(k))
             x += vlen(text) + 1
 
     def draw_grid(self, scr, y: int, W: int, ins: Insights, days, cursor: date, today: date) -> int:
@@ -331,12 +356,14 @@ class InsightsTab:
                 glyph, attr = heat_cell(days[(d - ins.start).days].level)
                 x = x0 + (w - first) * CELL_W
                 put(scr, y + wd, x, glyph, attr)
+                Mouse.on(y + wd, x, CELL_W, lambda dx, double, d=d: self.pick_day(d))
                 if d == cursor:  # in the gaps on either side, so the square keeps its own colour
                     mark = (cp(Colors.DIM) if self.sel is not None else cp(Colors.ACCENT)) | curses.A_BOLD
                     put(scr, y + wd, x - 1, "[", mark)
                     put(scr, y + wd, x + 1, "]", mark)
         if first > 0:
             put(scr, y + 3, x0 - 2, "‹", cp(Colors.DIM))  # more to the left
+            Mouse.on(y, x0 - 3, 2, lambda dx, double: self.pick_day(max(ins.start, ins.start + timedelta(weeks=first - shown // 2))), 7)
         return y + 7
 
     def draw_totals(self, scr, y: int, W: int, f) -> None:

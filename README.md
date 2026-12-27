@@ -176,14 +176,16 @@ same in the shell.
 The top bar shows your **streak**: days in a row with at least one task finished. It goes up with the day's first
 tick, and a day you haven't finished anything on yet doesn't break it until it's over. Very narrow terminals leave it out.
 
-The mouse is left to the terminal, so dragging selects text as usual. Terminals send scrolling as rapid `↑↓` presses,
-and LockIN goes by that speed to stop at the ends; holding `↑` or `↓` down stops there too, and the next press goes round.
-In tmux with `mouse on`, tmux keeps the scrolling to itself. To pass it on, add to `tmux.conf`:
+**Mouse:** click a row to pick it and its box to tick it (a routine's dot pauses it); double-click to open or edit. Tabs,
+`Sort`, the **Long overdue** line, Insights' filters and squares, and the hints at the bottom can all be clicked, and so
+can everything in a form. The wheel or trackpad scrolls and stops at the ends. A click outside a form does nothing, so
+what you typed is safe.
 
-```
-bind -n WheelUpPane if -F '#{&&:#{alternate_on},#{!:#{||:#{pane_in_mode},#{mouse_any_flag}}}}' 'send -N 3 Up' 'if -F "#{||:#{alternate_on},#{pane_in_mode},#{mouse_any_flag}}" "send -M" "copy-mode -e"'
-bind -n WheelDownPane if -F '#{&&:#{alternate_on},#{!:#{||:#{pane_in_mode},#{mouse_any_flag}}}}' 'send -N 3 Down' 'send -M'
-```
+To select text, hold `Shift` while you drag (`Option` in iTerm2). `lockin mouse off` leaves the mouse to the terminal
+instead: dragging selects as usual, and LockIN takes scrolling from the `↑↓` presses the terminal sends for it. In
+tmux, clicks need `set -g mouse on` in `tmux.conf`.
+
+Holding `↑` or `↓` down stops at the ends of a list too, and the next press goes round.
 
 Undo goes back over your last 5 changes (adds, edits, deletes, ticks, pauses), until you quit or the day ends.
 
@@ -219,6 +221,7 @@ lockin goals                                          # how far each goal is, an
 lockin export > history.json                          # everything in the database as JSON (--csv FOLDER for CSV files)
 lockin history                                        # what you finished in the last 30 days
 lockin upcoming                                       # tasks scheduled for later days
+lockin mouse off                                      # leave the mouse to the terminal; on: clicks work the board
 lockin date-order dmy                                 # read 5/12 as 5 Dec; mdy reads it as May 12; auto = region
 ```
 
@@ -359,7 +362,7 @@ python3 -m unittest tests.e2e_days                           # one file
 `e2e_board` covers adding, ticking, undo, "Done back then" and History. `e2e_forms` covers selecting text, long
 titles, Chinese and Japanese text and tiny windows. `e2e_days` covers midnight and days going by with the board open
 (LockIN is told a different date; see `tests/run_lockin.py`). `e2e_terminals` covers odd terminal types,
-`e2e_today` long overdue tasks, `e2e_goals` the Goals tab, `e2e_insights` the Insights tab, `e2e_scrolling` scrolling against key presses, `e2e_install` the installer and `e2e_random` random keys
+`e2e_today` long overdue tasks, `e2e_goals` the Goals tab, `e2e_insights` the Insights tab, `e2e_mouse` clicks and the wheel, `e2e_scrolling` scrolling against key presses, `e2e_install` the installer and `e2e_random` random keys
 (`LOCKIN_E2E_SEED` replays a run).
 
 `e2e_windows_today` and `e2e_windows_goals` drive the real Windows app, its window never shown; the second has both apps

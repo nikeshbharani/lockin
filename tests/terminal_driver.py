@@ -121,6 +121,35 @@ class Board:
         self.tmux("send-keys", "-t", self.session, "-l", "--", text)
         time.sleep(0.15)
 
+    def mouse(self, y: int, x: int, button: int = 0, times: int = 1) -> None:
+        """Presses a mouse button there, as the terminal would report it (4 and 5 are the wheel up and down)."""
+        b = {4: 64, 5: 65}.get(button, button)
+        for _ in range(times):
+            data = b"\x1b[M" + bytes([32 + b, 33 + x, 33 + y])
+            if button < 4:
+                data += b"\x1b[M" + bytes([32 + 3, 33 + x, 33 + y])  # and lets go
+            self.tmux("send-keys", "-t", self.session, "-H", *(f"{c:02x}" for c in data))
+            time.sleep(0.03)
+        time.sleep(0.2)
+
+    def find(self, text: str) -> tuple[int, int]:
+        """(row, column) of a text on screen."""
+        for y, ln in enumerate(self.lines()):
+            if text in ln:
+                return y, ln.index(text)
+        raise AssertionError(f"no {text!r} on screen:\n{self.screen()}")
+
+    def click(self, text: str, dx: int = 0, times: int = 1) -> None:
+        """Clicks on a text, or `dx` columns from its start."""
+        y, x = self.find(text)
+        self.mouse(y, x + dx, times=times)
+
+    def tick(self, title: str) -> None:
+        """Clicks the box on a task's row."""
+        y, _ = self.find(title)
+        ln = self.lines()[y]
+        self.mouse(y, ln.index("[") + 1)
+
     def screen(self) -> str:
         return self.tmux("capture-pane", "-p", "-t", self.session)
 
