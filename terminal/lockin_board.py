@@ -18,6 +18,7 @@ from lockin_goals import done_text
 from lockin_goals_tab import GoalsTab
 from lockin_insights import Health, keep_for_now
 from lockin_insights_tab import InsightsTab
+from lockin_pictures import Pictures
 from lockin_timer import reminders_running
 
 PRI_SHORT = {1: "!!!", 2: "!! ", 3: "!  "}
@@ -149,6 +150,7 @@ class App:
         s = self.scr
         s.erase()
         Mouse.clear()
+        Pictures.start()
         H, W = s.getmaxyx()
         today = date.today()
         put(s, 0, 0, " " * W, cp(Colors.BAR))
@@ -235,7 +237,7 @@ class App:
             put(s, H - 1, 1, hints, cp(Colors.DIM))
             Mouse.hints(H - 1, 1, hints)
         s.noutrefresh()
-        curses.doupdate()
+        Pictures.show(curses.doupdate)
 
     # Footer hints, most useful first: the ones at the end of `drop` go first when the terminal is narrow.
     HINTS = {
@@ -972,12 +974,14 @@ class App:
                 self.store.reload_if_changed()
             except StorageError as e:
                 self.trouble(e)
+            Pictures.on = Pictures.can  # (a pop-up may have done without)
             try:
                 self.draw()
             except StorageError as e:  # even the board can't be read
                 self.trouble(e)
                 put(self.scr, self.scr.getmaxyx()[0] - 1, 1, self.msg, cp(Colors.HIGH) | curses.A_BOLD)
-                self.scr.refresh()
+                Pictures.start()
+                Pictures.show(self.scr.refresh)
             # a message on screen: wake up when it's time to take it down
             left = int((self._msg_until - time.monotonic()) * 1000) + 1 if self.msg else self.IDLE_MS
             self.scr.timeout(max(1, left))
@@ -993,6 +997,7 @@ class App:
                 self.scr.timeout(self.IDLE_MS)  # forms read keys from the same screen
             self.arrows.got(ch)
             if ch == curses.KEY_RESIZE:
+                Pictures.resized(self.scr)
                 continue
             try:
                 if date.today() != self.day and not self.new_day(ch):
@@ -1078,7 +1083,12 @@ def run_tui(store: Store) -> None:
         scr.keypad(True)
         if store.settings.get("mouse") is not False:
             Mouse.start()
-        App(scr, store).run()
+        app = App(scr, store)
+        Pictures.begin(app.draw)
+        try:
+            app.run()
+        finally:
+            Pictures.end()
 
     store.source = "tui"
     store.record("app", "tui", "opened")

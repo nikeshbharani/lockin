@@ -32,32 +32,72 @@ class Insights(E2E):
         return next((ln.strip() for ln in b.lines() if " · " in ln and "Show" not in ln and not ln.strip().startswith("LockIN")
                      and ln.strip().startswith(("Today", "Yesterday", "Mon", "Tue", "Wed", "Thu", "Sun"))), "")
 
-    def test_squares_fill_their_cells_where_the_terminal_can_draw_them(self):
+    def test_squares_are_a_picture_where_the_terminal_shows_them(self):
+        """(tmux isn't a terminal LockIN knows, so it's told it's in foot, and what it writes is read.)"""
         run = f"unset TMUX; TERM=foot {sys.executable} {LAUNCH}"
         b = self.open(cols=100, rows=36, command=run)
+        log = b.home.dir / "written"
+        log.touch()
+        b.tmux("pipe-pane", "-t", b.session, f"cat >> {log}")
+
+        def written() -> tuple[list[tuple[int, int, int]], str]:
+            """Since the last call: each picture's line, column and width in pixels, and everything."""
+            time.sleep(0.3)
+            text = log.read_text(errors="replace")
+            log.write_text("")
+            return [(int(y), int(x), int(w)) for y, x, w in
+                    re.findall(r'\x1b7\x1b\[(\d+);(\d+)H\x1bP0;1;0q"1;1;(\d+);\d+', text)], text
+
         b.keys("4", "Escape", "End", pause=0.4)
-        s = b.screen()
-        self.assertIn("🭼▁🭼▁🭼▁", s)
-        self.assertNotIn("■", s)
-        self.assertIn("🭼▁[]", s)                    # today, picked
-        self.assertIn("🭼▁ More", s)
-        self.assertEqual(len({ln.rstrip().endswith("More") for ln in b.lines() if "Less" in ln}), 1)
-        width = {ln.count("🭼") + ln.count("[]") for ln in b.lines() if ln.startswith(("  Mon", "  Wed"))}
-        self.assertEqual(width, {45})
+        shown, _ = written()
+        mon = next(n for n, ln in enumerate(b.lines()) if ln.startswith("  Mon"))
+        key = next(n for n, ln in enumerate(b.lines()) if "Less" in ln)
+        self.assertEqual([(y, x) for y, x, _ in shown[-2:]], [(mon + 1, 7), (key + 1, b.lines()[key].index("Less") + 6)])
+        self.assertEqual(shown[-2][2] * 10, shown[-1][2] * 92)  # 45 weeks and the margins; 5 squares
+        self.assertNotIn("■", b.screen())
+        self.assertRegex(b.lines()[key], r"Less {12}More")
         b.keys("Up", pause=0.3)
         self.assertEqual(self.day_line(b), "Yesterday · 2 of 2 done")
-        y, x = b.find("[]")                         # a click to the left of it (as foot reports one): a week before
-        b.tmux("send-keys", "-t", b.session, "-l", f"\x1b[<0;{x};{y + 1}M\x1b[<0;{x};{y + 1}m")
+        self.assertEqual(len(written()[0]), 2)       # the ring moved
+        y, x = mon + 2, 7 + 43 * 2                  # Tuesday, the last week but one
+        b.tmux("send-keys", "-t", b.session, "-l", f"\x1b[<0;{x + 1};{y}M\x1b[<0;{x + 1};{y}m")
         time.sleep(0.4)
-        self.assertIn("Wed 9 Dec", b.screen())
-        for cols, rows in ((40, 14), (26, 13), (140, 40)):
+        self.assertRegex(b.screen(), r"Tue \d+ Dec")
+        written()
+        b.keys("x", pause=0.3)                      # does nothing: the pictures are left alone
+        self.assertEqual(written()[0], [])
+        b.keys("?", pause=0.3)
+        self.assertEqual(written()[0], [])
+        b.keys("Escape", pause=0.3)                 # drawn again, whatever was over them
+        self.assertEqual(len(written()[0]), 2)
+        b.keys("1", pause=0.3)
+        shown, text = written()
+        self.assertEqual(shown, [])
+        self.assertEqual(len(re.findall(r"\x1b\[\d+;7H\x1b\[92X", text)), 7)  # wiped
+        b.keys("4", "?", pause=0.3)
+        written()
+        b.resize(90, 30)                            # the board behind the shortcuts is drawn afresh, pictures too
+        self.assertEqual(len(written()[0]), 2)
+        self.assertNotIn("■", b.screen())
+        b.keys("Escape", "a", pause=0.3)
+        b.resize(100, 32)                           # behind a form: characters until it closes
+        time.sleep(0.4)
+        self.assertIn("■", b.screen())
+        self.assertIn("New task", b.screen())
+        written()
+        b.keys("Escape", pause=0.3)
+        self.assertNotIn("■", b.screen())
+        self.assertEqual(len(written()[0]), 2)
+        for cols, rows in ((40, 14), (26, 13), (12, 5), (140, 40)):
             b.resize(cols, rows)
             b.keys("Left", "f", pause=0.1)
         self.assertHealthy(b)
-        b = self.open(cols=100, rows=36)            # tmux, with no known terminal around it: small ones
+        written()
+        b.keys("q", pause=0.4)
+        self.assertIn("X\x1b", written()[1])        # wiped on the way out
+        b = self.open(cols=100, rows=36)            # tmux, with no known terminal around it: characters
         b.keys("4", pause=0.4)
         self.assertIn("■", b.screen())
-        self.assertNotIn("🭼", b.screen())
 
     def test_the_usual_day_under_all_only(self):
         day = "2026-12-17"

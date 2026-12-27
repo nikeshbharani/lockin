@@ -1,0 +1,205 @@
+"""LockIN's terminal app: Insights' squares as a real picture, with rounded corners and a ring round the day picked, in
+terminals that can show one (sixel graphics: foot, WezTerm, and tmux inside them). Others get ■ characters.
+
+The picture lies exactly over cells that curses believes are blank, so curses never draws there. Whatever it draws
+elsewhere stays, and whoever draws over a picture (a form) says so with covered().
+"""
+from __future__ import annotations
+
+import fcntl
+import math
+import os
+import struct
+import subprocess
+import sys
+import termios
+
+GAP = 0.22    # of a square and its gap together: GitHub's 3 of 13 pixels
+CORNER = 0.2  # a corner's radius, of the square: GitHub's 2 of 10
+RING, CLEAR = 2, 1  # pixels: the ring round the day picked, and the space inside it
+
+
+def supported(env=None) -> bool:
+    """Whether the terminal shows sixel pictures: only those known to, as others would print them as rubbish."""
+    env = os.environ if env is None else env
+    if env.get("TMUX"):  # tmux has to be able to, and the terminal around it
+        try:
+            out = subprocess.run(["tmux", "display", "-p", "#{sixel_support} #{client_termname} #{client_termfeatures}"],
+                                 capture_output=True, text=True, timeout=1, check=False).stdout.split()
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return len(out) == 3 and out[0] == "1" and "sixel" in out[2].split(",")
+    return env.get("TERM", "").startswith(("foot", "wezterm")) or env.get("TERM_PROGRAM") == "WezTerm"
+
+
+def cell_size() -> tuple[int, int] | None:
+    """A character cell's (width, height) in pixels, if the terminal says."""
+    try:
+        rows, cols, w, h = struct.unpack("4H", fcntl.ioctl(sys.__stdout__.fileno(), termios.TIOCGWINSZ, bytes(8)))
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not (rows and cols and w // cols >= 6 and h // rows >= 12):
+        return None  # (not known, or too small for a square to look like one)
+    return w // cols, h // rows
+
+
+def box(w: int, h: int, r: int) -> list[tuple[int, int]]:
+    """A rounded box, as the (first, last + 1) column filled in each row."""
+    out = []
+    for y in range(h):
+        d = max(r - y - 0.5, y + 0.5 - (h - r), 0)  # how far into a corner this row is
+        cut = round(r - math.sqrt(max(0.0, r * r - d * d))) if d else 0
+        out.append((cut, w - cut))
+    return out
+
+
+class Canvas:
+    """Pixels in a few colours, written as a sixel. Unpainted ones stay see-through."""
+
+    def __init__(self, w: int, h: int):
+        self.w, self.h = w, h
+        self.colours: list[str] = []
+        self.bands: list[dict[int, bytearray]] = [{} for _ in range((h + 5) // 6)]  # six rows each: colour -> bits
+
+    def run(self, y: int, x0: int, x1: int, colour: str) -> None:
+        if not 0 <= y < self.h:
+            return
+        if colour not in self.colours:
+            self.colours.append(colour)
+        line = self.bands[y // 6].setdefault(self.colours.index(colour), bytearray(self.w))
+        bit = 1 << y % 6
+        for x in range(max(0, x0), min(self.w, x1)):
+            line[x] |= bit
+
+    def square(self, x: int, y: int, w: int, h: int, colour: str, ring: str | None = None) -> None:
+        r = max(2, round(CORNER * w))
+        for dy, (a, b) in enumerate(box(w, h, r)):
+            self.run(y + dy, x + a, x + b, colour)
+        if ring:
+            out = RING + CLEAR
+            outer, inner = box(w + 2 * out, h + 2 * out, r + out), box(w + 2 * CLEAR, h + 2 * CLEAR, r + CLEAR)
+            for dy, (a, b) in enumerate(outer):
+                i = dy - RING
+                hole = (inner[i][0] + RING, inner[i][1] + RING) if 0 <= i < len(inner) else (b, b)
+                self.run(y - out + dy, x - out + a, x - out + hole[0], ring)
+                self.run(y - out + dy, x - out + hole[1], x - out + b, ring)
+
+    def sixel(self) -> str:
+        out = [f'\x1bP0;1;0q"1;1;{self.w};{self.h}']
+        for n, c in enumerate(self.colours):
+            r, g, b = (round(int(c[i:i + 2], 16) * 100 / 255) for i in (1, 3, 5))
+            out.append(f"#{n};2;{r};{g};{b}")
+        for band in self.bands:
+            lines = []
+            for n, bits in band.items():
+                line, x = [f"#{n}"], 0
+                bits = bytes(bits).rstrip(b"\0")
+                while x < len(bits):
+                    end = x + 1
+                    while end < len(bits) and bits[end] == bits[x]:
+                        end += 1
+                    ch = chr(63 + bits[x])
+                    line.append(f"!{end - x}{ch}" if end - x > 3 else ch * (end - x))
+                    x = end
+                lines.append("".join(line))
+            out.append("$".join(lines) + "-")
+        return "".join(out) + "\x1b\\"
+
+
+def grid(weeks: list[list[str | None]], cell: tuple[int, int], picked: tuple[int, int] | None = None, ring: str = "",
+         margin: int = 0) -> str:
+    """The squares: a column a week, each a list of colours from Monday down. A week is two cells wide and a day one
+    high, so that clicks and the labels beside them line up. `picked` is the (week, weekday) with the ring; `margin`
+    is how many cells the picture has on either side, for a ring there to fit."""
+    cw, ch = cell
+    rows = max(map(len, weeks), default=0)
+    pitch, gap = 2 * cw, max(3, round(GAP * min(2 * cw, ch)))
+    side = pitch - gap
+    high = 7 * ch // 6 * 6 if rows > 1 else ch // 6 * 6  # (whole sixel bands, so it can't reach into the next line)
+    h = min(side + 1, ch - gap)
+    edge = RING + CLEAR
+    canvas = Canvas(len(weeks) * pitch + 2 * margin * cw, high)
+    for w, days in enumerate(weeks):
+        for d, colour in enumerate(days):
+            if colour:
+                y = edge + round(d * (high - 2 * edge - h) / 6) if rows > 1 else min((ch - h) // 2, high - h)
+                canvas.square(margin * cw + w * pitch + gap // 2, y, side, h, colour, ring if picked == (w, d) else None)
+    return canvas.sixel()
+
+
+class Pictures:
+    """The pictures on screen. A draw starts with start(), says what it wants with want(), and ends with show()."""
+    can = False                    # the terminal shows them
+    on = False                     # ... and they're wanted now: not behind some pop-ups (see covered)
+    wanted: list[tuple] = []       # (y, x, rows, columns, sixel)
+    shown: list[tuple] = []
+    stale = False                  # something was drawn over them
+    moved = False                  # the terminal changed size since they were shown
+    redraw = staticmethod(lambda: None)  # paints the board
+
+    @classmethod
+    def begin(cls, redraw) -> None:
+        """Once, when the app opens."""
+        cls.can = cls.on = supported()
+        cls.redraw = staticmethod(redraw)
+        cls.wanted, cls.shown, cls.stale, cls.moved = [], [], False, False
+
+    @classmethod
+    def start(cls) -> None:
+        cls.wanted = []
+
+    @classmethod
+    def want(cls, y: int, x: int, rows: int, cols: int, sixel: str) -> None:
+        cls.wanted.append((y, x, rows, cols, sixel))
+
+    @classmethod
+    def covered(cls) -> None:
+        """A pop-up is about to be drawn over the board. tmux drops a whole picture once anything touches it, and so
+        does a new size: then the board behind it has characters for squares, until the pop-up closes."""
+        if cls.on and cls.shown and (cls.moved or os.environ.get("TMUX")):
+            cls.on = False
+            cls.redraw()
+        cls.stale = True
+
+    @classmethod
+    def resized(cls, scr) -> None:
+        """The terminal may have moved or dropped them: everything is drawn afresh. (And tmux may be in another
+        terminal now, one that can't show them.)"""
+        if cls.can or os.environ.get("TMUX"):
+            scr.clearok(True)
+            cls.stale = cls.moved = True
+            cls.can = supported()
+            cls.on = cls.on and cls.can
+
+    @classmethod
+    def show(cls, update) -> None:
+        """`update` has curses draw. Pictures that go are wiped before it, so it can write there, and the rest shown
+        after it. The terminal is asked to show it all at once, so nothing flickers; not tmux, which then draws its
+        text last and drops the picture."""
+        if not (cls.wanted or cls.shown) or not cls.stale and cls.wanted == cls.shown:
+            update()
+            return
+        hold, go = ("", "") if os.environ.get("TMUX") else ("\x1b[?2026h", "\x1b[?2026l")
+        cls.write(hold + cls._wipe())
+        update()
+        cls.write("".join(f"\x1b7\x1b[{y + 1};{x + 1}H{sixel}\x1b8" for y, x, _, _, sixel in cls.wanted) + go)
+        cls.shown, cls.stale, cls.moved = cls.wanted, False, False
+
+    @classmethod
+    def end(cls) -> None:
+        if cls.shown:
+            cls.write(cls._wipe())
+        cls.shown = cls.wanted = []
+
+    @classmethod
+    def _wipe(cls) -> str:
+        """Blanks their cells, as curses has them."""
+        cells = "".join(f"\x1b[{y + 1 + i};{x + 1}H\x1b[{cols}X" for y, x, rows, cols, _ in cls.shown for i in range(rows))
+        return f"\x1b7\x1b[0m{cells}\x1b8" if cells else ""
+
+    @classmethod
+    def write(cls, text: str) -> None:
+        if text:
+            data = text.encode()
+            while data:
+                data = data[os.write(sys.__stdout__.fileno(), data):]

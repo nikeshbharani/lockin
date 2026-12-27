@@ -3,8 +3,10 @@
 The `lockin` commands: what they print, refuse and send."""
 import contextlib
 import io
+import itertools
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -15,6 +17,7 @@ from unittest import mock
 import lockin
 import lockin_timer
 from lockin_core import Store
+from lockin_pictures import grid, supported
 from tests import close_databases
 
 
@@ -101,23 +104,96 @@ class Adding(Base):
 
 
 
-class Squares(unittest.TestCase):
-    def test_only_terminals_known_to_draw_them(self):
-        from lockin_forms import draws_edges
-        for env, want in (({"TERM": "foot"}, True), ({"TERM": "xterm-kitty"}, True), ({"TERM": "xterm-ghostty"}, True),
-                          ({"TERM": "xterm-256color", "VTE_VERSION": "7600"}, True), ({"TERM": "xterm-256color", "VTE_VERSION": "5202"}, False),
-                          ({"TERM": "xterm-256color", "TERM_PROGRAM": "WezTerm"}, True), ({"TERM": "alacritty"}, False),
-                          ({"TERM": "xterm-256color", "VTE_VERSION": "x"}, False), ({"TERM": "xterm-256color"}, False), ({}, False)):
-            self.assertEqual(bool(draws_edges(env)), want, env)
+def pixels(sixel: str) -> list[list[str | None]]:
+    """A sixel's rows of colours ('#rrggbb', near enough), None where it's see-through."""
+    w, h = map(int, re.match(r'\x1bP0;1;0q"1;1;(\d+);(\d+)', sixel).groups())
+    colours = {n: "#" + "".join(f"{round(int(v) * 255 / 100):02x}" for v in rgb)
+               for n, *rgb in re.findall(r"#(\d+);2;(\d+);(\d+);(\d+)", sixel)}
+    out = [[None] * w for _ in range(h)]
+    body = re.sub(r"#\d+;2;\d+;\d+;\d+", "", sixel.split(f";{h}", 1)[1].removesuffix("\x1b\\"))
+    for band, line in enumerate(body.removesuffix("-").split("-")):
+        for n, run in re.findall(r"#(\d+)([^#$]*)", line):
+            x = 0
+            for many, ch in re.findall(r"(?:!(\d+))?([?-~])", run):
+                for _ in range(int(many or 1)):
+                    for bit in range(6):
+                        if ord(ch) - 63 >> bit & 1:
+                            assert out[band * 6 + bit][x] is None, "painted twice"
+                            out[band * 6 + bit][x] = colours[n]
+                    x += 1
+    return out
 
-    def test_in_tmux_it_goes_by_the_terminal_around_it(self):
-        from lockin_forms import draws_edges
-        env = {"TMUX": "x", "TERM": "tmux-256color", "VTE_VERSION": "7600"}
-        for around, want in (("foot", True), ("xterm-256color", False), ("", False)):
-            with mock.patch("lockin_forms.subprocess.run", return_value=mock.Mock(stdout=around + "\n")):
-                self.assertEqual(draws_edges(env), want, around)
-        with mock.patch("lockin_forms.subprocess.run", side_effect=FileNotFoundError):
-            self.assertFalse(draws_edges(env))
+
+class Squares(unittest.TestCase):
+    GREEN, RING = "#33cc33", "#ff00ff"
+
+    def test_only_terminals_known_to_show_pictures(self):
+        for env, want in (({"TERM": "foot"}, True), ({"TERM": "foot-extra"}, True), ({"TERM": "wezterm"}, True),
+                          ({"TERM": "xterm-256color", "TERM_PROGRAM": "WezTerm"}, True), ({"TERM": "alacritty"}, False),
+                          ({"TERM": "xterm-kitty"}, False), ({"TERM": "xterm-256color"}, False), ({}, False)):
+            self.assertEqual(supported(env), want, env)
+
+    def test_in_tmux_it_and_the_terminal_around_it_must_both_show_them(self):
+        env = {"TMUX": "x", "TERM": "foot"}
+        for says, want in (("1 foot 256,sixel,title", True), ("1 xterm 256,title", False), ("0 foot 256,sixel", False),
+                           (" foot 256,sixel", False), ("1  ", False), ("", False)):
+            with mock.patch("lockin_pictures.subprocess.run", return_value=mock.Mock(stdout=says + "\n")):
+                self.assertEqual(supported(env), want, says)
+        with mock.patch("lockin_pictures.subprocess.run", side_effect=FileNotFoundError):
+            self.assertFalse(supported(env))
+
+    def test_squares_are_rounded_evenly_spaced_and_the_same_size(self):
+        for cell in ((12, 26), (12, 27), (8, 17), (6, 12), (10, 20), (24, 52)):
+            with self.subTest(cell):
+                px = pixels(grid([[self.GREEN] * 7] * 3, cell, margin=1))
+                self.assertEqual(len(px[0]), 8 * cell[0])
+                self.assertEqual(len(px) % 6, 0)
+                self.assertLessEqual(len(px), 7 * cell[1])        # never into the line below
+                across = [n for on, n in runs(px[self.first_row(px) + cell[1] // 3])]
+                self.assertEqual(across[1], across[3])
+                self.assertEqual(across[2], across[4])
+                self.assertEqual(across[1] + across[2], 2 * cell[0])
+                self.assertGreater(across[1], 2 * across[2] - 1)  # a square is a good deal wider than a gap
+                middle = [row[cell[0] * 2] for row in px]
+                tall = [n for on, n in runs(middle) if on]
+                self.assertEqual((len(tall), len(set(tall))), (7, 1))
+                gaps = [n for on, n in runs(middle) if not on][1:-1]
+                self.assertLessEqual(max(gaps) - min(gaps), 1)
+                self.assertLessEqual(abs(tall[0] - across[1]), 2 + cell[0] // 6)
+                top = px[self.first_row(px)]
+                self.assertLess(sum(c is not None for c in top), 3 * across[1])  # the corners are cut
+
+    def test_the_ring_is_round_the_square_and_touches_neither_it_nor_its_neighbours(self):
+        for cell in ((12, 26), (12, 27), (10, 20), (24, 52)):
+            plain = pixels(grid([[self.GREEN] * 7] * 3, cell, margin=1))
+            for week, wd in ((0, 0), (1, 3), (2, 6), (0, 6), (2, 0)):
+                with self.subTest(cell=cell, picked=(week, wd)):
+                    px = pixels(grid([[self.GREEN] * 7] * 3, cell, (week, wd), self.RING, margin=1))
+                    ring = {(y, x) for y, row in enumerate(px) for x, c in enumerate(row) if c == self.RING}
+                    green = {(y, x) for y, row in enumerate(px) for x, c in enumerate(row) if c == self.GREEN}
+                    self.assertEqual(green, {(y, x) for y, row in enumerate(plain) for x, c in enumerate(row) if c})
+                    ys, xs = [y for y, _ in ring], [x for _, x in ring]
+                    inside = {(y, x) for y, x in green if min(ys) < y < max(ys) and min(xs) < x < max(xs)}
+                    self.assertEqual(len(inside) * 21, len(green))         # one square of the 21, all of it
+                    for y, x in ring:                                       # and a clear pixel inside the ring
+                        self.assertFalse({(y, x - 1), (y, x + 1), (y - 1, x), (y + 1, x)} & inside)
+                    iy, ix = [y for y, _ in inside], [x for _, x in inside]
+                    self.assertEqual((min(iy) - min(ys), max(ys) - max(iy), min(ix) - min(xs), max(xs) - max(ix)), (3,) * 4)
+
+    def test_days_to_come_and_a_key_one_row_high(self):
+        px = pixels(grid([[self.GREEN] * 7, [self.GREEN] * 2, []], (12, 26), margin=1))
+        self.assertTrue(all(c is None for row in px[60:] for c in row[36:]))
+        px = pixels(grid([[self.GREEN]] * 5, (12, 27)))
+        self.assertLessEqual(len(px), 27)
+        self.assertEqual(len(px[0]), 120)
+
+    @staticmethod
+    def first_row(px) -> int:
+        return next(y for y, row in enumerate(px) if any(row))
+
+
+def runs(line) -> list[tuple[bool, int]]:
+    return [(on, len(list(g))) for on, g in itertools.groupby(c is not None for c in line)]
 
 
 if __name__ == "__main__":

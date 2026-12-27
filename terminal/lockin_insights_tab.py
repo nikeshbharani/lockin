@@ -11,11 +11,14 @@ import curses
 from datetime import date, timedelta
 
 from lockin_forms import Colors, Mouse, cp, fit, put, vlen
+from lockin_pictures import Pictures, cell_size, grid
 from lockin_insights import HEALTH_DAYS, WEEKS, Health, Insights, change_stamp, day_text, month_marks, plural, trend_text, visible_weeks
 
 LABEL_W = 5   # "Mon  " left of the squares
 CELL_W = 2    # a square and the gap after it
-SQUARE = "🭼▁"  # in reverse: a full square, but for a thin gap on its left and bottom
+# the shades in a picture: nothing due, none done, then GitHub's own greens
+SHADES = ("#2b2d31", "#50535a", "#0e4429", "#006d32", "#26a641", "#39d353")
+RING, RING_QUIET = "#af87ff", "#808080"  # round the day picked; quiet while the list has the arrow keys
 # Without 256 colours the shade is in the glyph: nothing due, none done, then a third, two thirds, most, all
 GLYPHS = ("·", "□", "░", "▒", "▓", "█")
 WEEKDAY_LABELS = {0: "Mon", 2: "Wed", 4: "Fri"}
@@ -26,8 +29,6 @@ PRI_COLOR = {1: Colors.HIGH, 2: Colors.MED, 3: Colors.LOW}
 def heat_cell(level: int | None) -> tuple[str, int]:
     """The glyph and attribute for a square of this shade."""
     i = 0 if level is None else level + 1
-    if Colors.full_squares:
-        return SQUARE, cp(Colors.HEAT[i]) | curses.A_REVERSE
     glyph = "■" if Colors.heat_colours else GLYPHS[i]
     if Colors.mono:
         return glyph, curses.A_DIM if i < 2 else 0
@@ -351,6 +352,14 @@ class InsightsTab:
         y += 1
         for wd, label in WEEKDAY_LABELS.items():
             put(scr, y + wd, 2, label, cp(Colors.DIM))
+        cell = cell_size() if Pictures.on and Colors.heat_colours else None
+        if cell:
+            levels = [d.level for d in days[:(today - ins.start).days + 1]]
+            shades = [SHADES[0 if lv is None else lv + 1] for lv in levels]
+            weeks = [shades[w * 7:w * 7 + 7] if w >= 0 else [] for w in range(first, last + 1)]
+            week, wd = divmod((cursor - ins.start).days, 7)
+            Pictures.want(y, x0 - 1, 7, shown * CELL_W + 2,
+                          grid(weeks, cell, (week - first, wd), RING if self.sel is None else RING_QUIET, margin=1))
         for w in range(max(0, first), last + 1):
             for wd in range(7):
                 d = ins.start + timedelta(weeks=w, days=wd)
@@ -358,13 +367,10 @@ class InsightsTab:
                     break
                 glyph, attr = heat_cell(days[(d - ins.start).days].level)
                 x = x0 + (w - first) * CELL_W
-                put(scr, y + wd, x, glyph, attr)
+                if not cell:
+                    put(scr, y + wd, x, glyph, attr)
                 Mouse.on(y + wd, x, CELL_W, lambda dx, double, d=d: self.pick_day(d))
-                if d == cursor and Colors.full_squares:  # on the square, over its own colour
-                    lv = days[(d - ins.start).days].level
-                    put(scr, y + wd, x, "[]", cp(Colors.HEAT_PICKED[0 if lv is None else lv + 1]) |
-                        (0 if self.sel is not None else curses.A_BOLD))
-                elif d == cursor:  # in the gaps on either side, so the square keeps its own colour
+                if d == cursor and not cell:  # in the gaps on either side, so the square keeps its own colour
                     mark = (cp(Colors.DIM) if self.sel is not None else cp(Colors.ACCENT)) | curses.A_BOLD
                     put(scr, y + wd, x - 1, "[", mark)
                     put(scr, y + wd, x + 1, "]", mark)
@@ -376,7 +382,8 @@ class InsightsTab:
     def draw_totals(self, scr, y: int, W: int, f) -> None:
         """'312 done in the past year · on 120 days' and, on the right, the key to the shades."""
         text = f"{f.total} done in the past year" + (f" · on {plural(f.active_days, 'day')}" if f.total else "")
-        legend_w = len("Less ") + 5 * CELL_W + Colors.full_squares + len("More")
+        cell = cell_size() if Pictures.on and Colors.heat_colours else None
+        legend_w = len("Less ") + 5 * CELL_W + bool(cell) + len("More")
         lx = W - 2 - legend_w
         if lx < 2 + len(text) + 3:  # no room for both: the words matter more
             put(scr, y, 2, fit(text, W - 4))
@@ -384,7 +391,10 @@ class InsightsTab:
         put(scr, y, 2, text)
         put(scr, y, lx, "Less", cp(Colors.DIM))
         x = lx + len("Less ")
-        for lv in (0, 1, 2, 3, 4):
+        if cell:
+            Pictures.want(y, x, 1, 5 * CELL_W, grid([[c] for c in SHADES[1:]], cell))
+            x += 5 * CELL_W + 1
+        for lv in () if cell else (0, 1, 2, 3, 4):
             put(scr, y, x, *heat_cell(lv))
             x += CELL_W
-        put(scr, y, x + Colors.full_squares, "More", cp(Colors.DIM))
+        put(scr, y, x, "More", cp(Colors.DIM))
