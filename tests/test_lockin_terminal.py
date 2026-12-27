@@ -100,5 +100,25 @@ class Adding(Base):
         self.assertEqual(Store().routines, [])
 
 
+
+class Squares(unittest.TestCase):
+    def test_only_terminals_known_to_draw_them(self):
+        from lockin_forms import draws_edges
+        for env, want in (({"TERM": "foot"}, True), ({"TERM": "xterm-kitty"}, True), ({"TERM": "xterm-ghostty"}, True),
+                          ({"TERM": "xterm-256color", "VTE_VERSION": "7600"}, True), ({"TERM": "xterm-256color", "VTE_VERSION": "5202"}, False),
+                          ({"TERM": "xterm-256color", "TERM_PROGRAM": "WezTerm"}, True), ({"TERM": "alacritty"}, False),
+                          ({"TERM": "xterm-256color", "VTE_VERSION": "x"}, False), ({"TERM": "xterm-256color"}, False), ({}, False)):
+            self.assertEqual(bool(draws_edges(env)), want, env)
+
+    def test_in_tmux_it_goes_by_the_terminal_around_it(self):
+        from lockin_forms import draws_edges
+        env = {"TMUX": "x", "TERM": "tmux-256color", "VTE_VERSION": "7600"}
+        for around, want in (("foot", True), ("xterm-256color", False), ("", False)):
+            with mock.patch("lockin_forms.subprocess.run", return_value=mock.Mock(stdout=around + "\n")):
+                self.assertEqual(draws_edges(env), want, around)
+        with mock.patch("lockin_forms.subprocess.run", side_effect=FileNotFoundError):
+            self.assertFalse(draws_edges(env))
+
+
 if __name__ == "__main__":
     unittest.main()

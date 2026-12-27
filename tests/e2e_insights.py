@@ -1,7 +1,9 @@
 """End to end: the Insights tab. Run: python3 -m unittest tests.e2e_insights"""
 import re
+import sys
+import time
 
-from tests.terminal_driver import E2E, day_after
+from tests.terminal_driver import LAUNCH, E2E, day_after
 
 
 class Insights(E2E):
@@ -29,6 +31,33 @@ class Insights(E2E):
         """The line under the squares, about the day the cursor is on."""
         return next((ln.strip() for ln in b.lines() if " · " in ln and "Show" not in ln and not ln.strip().startswith("LockIN")
                      and ln.strip().startswith(("Today", "Yesterday", "Mon", "Tue", "Wed", "Thu", "Sun"))), "")
+
+    def test_squares_fill_their_cells_where_the_terminal_can_draw_them(self):
+        run = f"unset TMUX; TERM=foot {sys.executable} {LAUNCH}"
+        b = self.open(cols=100, rows=36, command=run)
+        b.keys("4", "Escape", "End", pause=0.4)
+        s = b.screen()
+        self.assertIn("🭼▁🭼▁🭼▁", s)
+        self.assertNotIn("■", s)
+        self.assertIn("🭼▁[]", s)                    # today, picked
+        self.assertIn("🭼▁ More", s)
+        self.assertEqual(len({ln.rstrip().endswith("More") for ln in b.lines() if "Less" in ln}), 1)
+        width = {ln.count("🭼") + ln.count("[]") for ln in b.lines() if ln.startswith(("  Mon", "  Wed"))}
+        self.assertEqual(width, {45})
+        b.keys("Up", pause=0.3)
+        self.assertEqual(self.day_line(b), "Yesterday · 2 of 2 done")
+        y, x = b.find("[]")                         # a click to the left of it (as foot reports one): a week before
+        b.tmux("send-keys", "-t", b.session, "-l", f"\x1b[<0;{x};{y + 1}M\x1b[<0;{x};{y + 1}m")
+        time.sleep(0.4)
+        self.assertIn("Wed 9 Dec", b.screen())
+        for cols, rows in ((40, 14), (26, 13), (140, 40)):
+            b.resize(cols, rows)
+            b.keys("Left", "f", pause=0.1)
+        self.assertHealthy(b)
+        b = self.open(cols=100, rows=36)            # tmux, with no known terminal around it: small ones
+        b.keys("4", pause=0.4)
+        self.assertIn("■", b.screen())
+        self.assertNotIn("🭼", b.screen())
 
     def test_the_usual_day_under_all_only(self):
         day = "2026-12-17"

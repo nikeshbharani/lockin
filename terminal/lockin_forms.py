@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import curses
+import os
+import subprocess
 import time
 import unicodedata
 from datetime import date, timedelta
@@ -9,6 +11,23 @@ from datetime import date, timedelta
 from lockin_core import REPEAT_LABELS, REPEATS, Routine, Store, Task, clean_title
 from lockin_goals import STEP_REPEATS, Goal
 from lockin_dates import DAY_NAMES, date_example, day_name, days_ago, effect_text, fmt_stamp, parse_time, plan_date
+
+
+def draws_edges(env=None) -> bool:
+    """Whether the terminal draws 🭼 (thin edges on a cell's left and bottom) itself, whatever its font: then Insights'
+    squares can fill their cells. Others may show an empty box for it, so only those known to are trusted."""
+    env = os.environ if env is None else env
+    if env.get("TMUX"):  # what matters is the terminal around tmux (the rest of the environment may be an older one's)
+        try:
+            term = subprocess.run(["tmux", "display", "-p", "#{client_termname}"], capture_output=True, text=True,
+                                  timeout=1, check=False).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return term.startswith(("foot", "xterm-kitty", "xterm-ghostty", "wezterm"))
+    if env.get("TERM", "").startswith(("foot", "xterm-kitty", "xterm-ghostty", "wezterm")):
+        return True
+    vte = env.get("VTE_VERSION", "")  # GNOME Terminal and its relatives
+    return env.get("TERM_PROGRAM") in ("WezTerm", "ghostty") or vte.isdigit() and int(vte) >= 6200
 
 
 class Colors:
@@ -25,12 +44,14 @@ class Colors:
     HIGH_BAR = 11
     OK_SEL = 12      # green tick on the selected row
     HEAT = (13, 14, 15, 16, 17, 18)  # Insights' squares: nothing due, none done, then pale to bright green
+    HEAT_PICKED = (19, 20, 21, 22, 23, 24)  # the same, with text on them: the day picked
 
     # A curses colour pair is stored in the attribute bits, so `cp(A) | cp(B)` silently becomes
     # some other (often undefined → black-on-black) pair. Every combination needs its own pair.
 
     # A terminal without colours (vt100) gets these instead: the selected row in reverse, highlights in bold
     mono = False
+    full_squares = False  # ... and they fill their cells, with thin gaps (see draws_edges)
     heat_colours = False  # 256 colours: every square is the same ■ and its colour is the shade
     MONO = {SEL: curses.A_REVERSE, OK_SEL: curses.A_REVERSE, HIGH: curses.A_BOLD, HIGH_BAR: curses.A_BOLD,
             ACCENT: curses.A_BOLD, ACCENT_BAR: curses.A_BOLD, DIM: curses.A_DIM}
@@ -62,11 +83,15 @@ class Colors:
         curses.init_pair(Colors.HIGH_BAR, 203 if many else curses.COLOR_RED, bar_bg)
         curses.init_pair(Colors.OK_SEL, 114 if many else curses.COLOR_GREEN, sel_bg)
         # GitHub's greens on a dark background, as near as 256 colours get; with 8 colours the shade is in the glyph
-        heat = (236, 239, 22, 28, 35, 77) if many else \
+        heat = (236, 239, 22, 28, 34, 77) if many else \
             (curses.COLOR_WHITE, curses.COLOR_WHITE) + (curses.COLOR_GREEN,) * 4
         for pair, colour in zip(Colors.HEAT, heat):
             curses.init_pair(pair, colour, bg)
+        if many:
+            for pair, colour, text in zip(Colors.HEAT_PICKED, heat, (231, 231, 231, 231, 16, 16)):
+                curses.init_pair(pair, text, colour)
         Colors.heat_colours = many
+        Colors.full_squares = many and draws_edges()
 
 
 def show_cursor(on) -> None:

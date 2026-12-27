@@ -15,6 +15,7 @@ from lockin_insights import HEALTH_DAYS, WEEKS, Health, Insights, change_stamp, 
 
 LABEL_W = 5   # "Mon  " left of the squares
 CELL_W = 2    # a square and the gap after it
+SQUARE = "🭼▁"  # in reverse: a full square, but for a thin gap on its left and bottom
 # Without 256 colours the shade is in the glyph: nothing due, none done, then a third, two thirds, most, all
 GLYPHS = ("·", "□", "░", "▒", "▓", "█")
 WEEKDAY_LABELS = {0: "Mon", 2: "Wed", 4: "Fri"}
@@ -25,6 +26,8 @@ PRI_COLOR = {1: Colors.HIGH, 2: Colors.MED, 3: Colors.LOW}
 def heat_cell(level: int | None) -> tuple[str, int]:
     """The glyph and attribute for a square of this shade."""
     i = 0 if level is None else level + 1
+    if Colors.full_squares:
+        return SQUARE, cp(Colors.HEAT[i]) | curses.A_REVERSE
     glyph = "■" if Colors.heat_colours else GLYPHS[i]
     if Colors.mono:
         return glyph, curses.A_DIM if i < 2 else 0
@@ -357,7 +360,11 @@ class InsightsTab:
                 x = x0 + (w - first) * CELL_W
                 put(scr, y + wd, x, glyph, attr)
                 Mouse.on(y + wd, x, CELL_W, lambda dx, double, d=d: self.pick_day(d))
-                if d == cursor:  # in the gaps on either side, so the square keeps its own colour
+                if d == cursor and Colors.full_squares:  # on the square, over its own colour
+                    lv = days[(d - ins.start).days].level
+                    put(scr, y + wd, x, "[]", cp(Colors.HEAT_PICKED[0 if lv is None else lv + 1]) |
+                        (0 if self.sel is not None else curses.A_BOLD))
+                elif d == cursor:  # in the gaps on either side, so the square keeps its own colour
                     mark = (cp(Colors.DIM) if self.sel is not None else cp(Colors.ACCENT)) | curses.A_BOLD
                     put(scr, y + wd, x - 1, "[", mark)
                     put(scr, y + wd, x + 1, "]", mark)
@@ -369,7 +376,7 @@ class InsightsTab:
     def draw_totals(self, scr, y: int, W: int, f) -> None:
         """'312 done in the past year · on 120 days' and, on the right, the key to the shades."""
         text = f"{f.total} done in the past year" + (f" · on {plural(f.active_days, 'day')}" if f.total else "")
-        legend_w = len("Less ") + 5 * CELL_W + len("More")
+        legend_w = len("Less ") + 5 * CELL_W + Colors.full_squares + len("More")
         lx = W - 2 - legend_w
         if lx < 2 + len(text) + 3:  # no room for both: the words matter more
             put(scr, y, 2, fit(text, W - 4))
@@ -380,4 +387,4 @@ class InsightsTab:
         for lv in (0, 1, 2, 3, 4):
             put(scr, y, x, *heat_cell(lv))
             x += CELL_W
-        put(scr, y, x, "More", cp(Colors.DIM))
+        put(scr, y, x + Colors.full_squares, "More", cp(Colors.DIM))
