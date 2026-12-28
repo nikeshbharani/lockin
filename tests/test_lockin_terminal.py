@@ -18,7 +18,7 @@ import lockin
 import lockin_board
 import lockin_timer
 from lockin_core import Store
-from lockin_pictures import grid, supported
+from lockin_pictures import grid, knows_pictures, supported
 from tests import close_databases
 
 
@@ -123,6 +123,16 @@ def pixels(sixel: str) -> list[list[str | None]]:
                             out[band * 6 + bit][x] = colours[n]
                     x += 1
     return out
+
+
+class WhichTerminal(unittest.TestCase):
+    def test_by_its_own_answer(self):
+        for reply, want in (("\x1bP>|foot(1.28.0)\x1b\\\x1b[?62;4;22;28;29;52c", True),
+                            ("\x1bP>|WezTerm 20240203\x1b\\\x1b[?65;4;6;18;22c", True),
+                            ("\x1bP>|foot(1.28.0)\x1b\\\x1b[?62;22;28c", False),   # its pictures are turned off
+                            ("\x1bP>|XTerm(390)\x1b\\\x1b[?64;4;22c", False),      # not one that LockIN knows
+                            ("\x1b[?6c", False), ("\x1b[?4c", False), ("", False)):
+            self.assertEqual(knows_pictures(reply), want, reply)
 
 
 class Gear(unittest.TestCase):

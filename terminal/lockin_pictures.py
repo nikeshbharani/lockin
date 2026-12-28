@@ -6,13 +6,17 @@ elsewhere stays, and whoever draws over a picture (a form) says so with covered(
 """
 from __future__ import annotations
 
+import curses
 import fcntl
 import math
 import os
+import re
+import select
 import struct
 import subprocess
 import sys
 import termios
+import time
 
 GAP = 0.22    # of a square and its gap together: GitHub's 3 of 13 pixels
 CORNER = 0.2  # a corner's radius, of the square: GitHub's 2 of 10
@@ -30,6 +34,37 @@ def supported(env=None) -> bool:
             return False
         return len(out) == 3 and out[0] == "1" and "sixel" in out[2].split(",")
     return env.get("TERM", "").startswith(("foot", "wezterm")) or env.get("TERM_PROGRAM") == "WezTerm"
+
+
+def knows_pictures(reply: str) -> bool:
+    """From a terminal's answer to ask(): one that LockIN knows, and it says it has sixel (4)."""
+    name, can = re.search(r"\x1bP>\|(foot|WezTerm)\b", reply), re.search(r"\x1b\[\?([\d;]+)c", reply)
+    return bool(name and can and "4" in can[1].split(";")[1:])
+
+
+def ask(seconds: float = 1.0) -> str:
+    """Asks the terminal for its name and what it can do: TERM is often xterm-256color whatever it really is (foot's
+    term= setting). Every terminal answers the second question, so this only waits as long as one that doesn't. Needs
+    curses to have started; keys that were typed meanwhile are kept."""
+    try:
+        fd = sys.__stdin__.fileno()
+        os.write(sys.__stdout__.fileno(), b"\x1b[>0q\x1b[c")
+        got, end, done = b"", time.monotonic() + seconds, None
+        while not done and (left := end - time.monotonic()) > 0:
+            if select.select([fd], [], [], left)[0]:
+                more = os.read(fd, 1024)
+                if not more:
+                    break
+                got += more
+                done = re.search(rb"\x1b\[\?[\d;]*c", got)
+    except (OSError, ValueError, AttributeError):
+        return ""
+    reply = got.decode(errors="replace")
+    typed = re.sub(r"\x1bP.*?\x1b\\|\x1b\[\?[\d;]*c", "", reply, flags=re.S)
+    if "\x1b" not in typed:
+        for ch in reversed(typed):
+            curses.unget_wch(ch)
+    return reply
 
 
 def cell_size() -> tuple[int, int] | None:
@@ -130,6 +165,7 @@ def grid(weeks: list[list[str | None]], cell: tuple[int, int], picked: tuple[int
 class Pictures:
     """The pictures on screen. A draw starts with start(), says what it wants with want(), and ends with show()."""
     can = False                    # the terminal shows them
+    said = False                   # ... by its own answer, whatever TERM is
     on = False                     # ... and they're wanted now: not behind some pop-ups (see covered)
     wanted: list[tuple] = []       # (y, x, rows, columns, sixel)
     shown: list[tuple] = []
@@ -140,7 +176,9 @@ class Pictures:
     @classmethod
     def begin(cls, redraw) -> None:
         """Once, when the app opens."""
-        cls.can = cls.on = supported()
+        cls.said = not supported() and not os.environ.get("TMUX") and os.environ.get("TERM", "").startswith("xterm") \
+            and knows_pictures(ask())
+        cls.can = cls.on = supported() or cls.said
         cls.redraw = staticmethod(redraw)
         cls.wanted, cls.shown, cls.stale, cls.moved = [], [], False, False
 
@@ -168,7 +206,7 @@ class Pictures:
         if cls.can or os.environ.get("TMUX"):
             scr.clearok(True)
             cls.stale = cls.moved = True
-            cls.can = supported()
+            cls.can = supported() or cls.said
             cls.on = cls.on and cls.can
 
     @classmethod

@@ -63,7 +63,8 @@ The last tab, in both apps. A year of days as squares, a column a week with Mond
   Pale green is up to a third, then up to two thirds, then most, and the brightest is everything. Grey is a day with
   tasks and none done; the faintest squares had nothing due. Today stays plain until you tick something.
   In foot and WezTerm (and tmux inside them) they have GitHub's rounded corners and spacing, with a ring round the day
-  picked; other terminals show smaller squares, with [ ] round it.
+  picked (LockIN asks the terminal, so `TERM` can say something else); other terminals show smaller squares, with [ ]
+  round it.
 - **What counts:** a paused routine wasn't due, so it never counts against you. A one-off task left open counts as
   not done on each day it waited. Days the computer was off are worked out from your routines, as History does.
   Days before LockIN kept full records only know what was finished, so they get a middle shade.
