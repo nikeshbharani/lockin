@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import curses
+import textwrap
 import time
 import unicodedata
 from datetime import date, timedelta
@@ -633,9 +634,9 @@ SHORTCUTS = [
                              ("s", "sort by priority/time"),
                              ("u  r", "undo · redo")]),
      ("Move", [("↑ ↓  j k", "one row"), ("PgUp PgDn", "a screenful"), ("Home End", "first · last (g G)")]),
-     ("Goals", [("Enter  Esc", "open a goal · back"), ("a  b", "add a step · break one down"),
-                ("Space", "done, for the step on Today"), ("← →", "fold · unfold"), ("Shift+↑ ↓", "move it (K J)")]),
-     ("Insights", [("↑ ↓", "a day, round through the list"), ("← →", "a week (PgUp PgDn: 4)"),
+     ("Goals", [("Enter  Esc", "open a goal · back"), ("a  b", "add · break down a step"),
+                ("Space", "done, if it's on Today"), ("← →", "fold · unfold"), ("Shift+↑ ↓", "move it (K J)")]),
+     ("Insights", [("↑ ↓", "a day, then the list"), ("← →", "a week (PgUp PgDn: 4)"),
                    ("Home End", "first day · today"), ("f  F", "next · previous filter"),
                    ("t  w", "stuck: tomorrow · keep")])],
     [("Go to", [("Tab", "next tab (Shift: back)"), ("1 2 3 4", "straight to a tab"), ("h", "History"),
@@ -712,17 +713,28 @@ def validate_step(v: dict, s: Goal | None = None, order: str = "dmy") -> dict:
 class Sheet:
     """The keyboard shortcuts, over the board until a key closes it."""
     OPEN = ("?", curses.KEY_F1)
-    COL = 35  # columns one half needs
+    KEY_W = 12         # the keys, and the space after them
+    GAP, WIDE_GAP = 4, 10  # between the two columns: at least, and with room to spare
+    EDGE = 3           # from the frame to the text
 
     def __init__(self):
         self.top = 0  # first line shown, when they don't all fit
+        self.page = 1  # lines PgUp and PgDn move
 
-    @staticmethod
-    def lines(groups) -> list[tuple]:
-        """[("head", text), ("key", keys, what), ("gap",), ...]"""
+    @classmethod
+    def width(cls, groups) -> int:
+        """What a column of these needs."""
+        return max(max(vlen(head), *(cls.KEY_W + vlen(what) for _, what in keys)) for head, keys in groups)
+
+    @classmethod
+    def lines(cls, groups, width: int) -> list[tuple]:
+        """[("head", text), ("key", keys, what), ("gap",), ...]. What doesn't fit in `width` goes on a line below."""
         out: list[tuple] = []
         for head, keys in groups:
-            out += ([("gap",)] if out else []) + [("head", head)] + [("key", *k) for k in keys]
+            out += ([("gap",)] if out else []) + [("head", head)]
+            for k, what in keys:
+                parts = textwrap.wrap(what, max(1, width - cls.KEY_W)) if width - cls.KEY_W >= 6 else [what]
+                out += [("key", "" if i else k, part) for i, part in enumerate(parts)]
         return out
 
     def draw(self, scr) -> None:
@@ -730,14 +742,21 @@ class Sheet:
         Pictures.covered()
         Mouse.clear()
         Mouse.on(0, 0, W, lambda dx, double: "\x1b", H)  # a click closes it
-        wide = W - 4 >= 2 * self.COL + 6
-        cols = [self.lines(c) for c in SHORTCUTS] if wide else [self.lines(sum(SHORTCUTS, []))]
+        widths = [self.width(c) for c in SHORTCUTS]
+        spare = W - 2 * self.EDGE - sum(widths) - self.GAP
+        if spare >= 0:  # side by side
+            groups, gap = SHORTCUTS, min(self.WIDE_GAP, self.GAP + spare)
+        else:           # one under the other
+            groups, gap = [sum(SHORTCUTS, [])], 0
+            widths = [max(1, min(max(widths), W - 2 * self.EDGE))]
+        cols = [self.lines(c, cw) for c, cw in zip(groups, widths)]
         n = max(map(len, cols))
-        w = max(1, min(W, (2 * self.COL if wide else self.COL) + 6))
+        w = max(1, min(W, sum(widths) + gap + 2 * self.EDGE))
         h = max(1, min(H, n + 5))
         rows = max(0, h - 5) or max(0, h - 3)  # a very short terminal gives up the blank lines
         pad = 2 if h > 5 else 1
         self.top = max(0, min(self.top, n - rows))
+        self.page = max(1, rows - 1)
         win = curses.newwin(h, w, (H - h) // 2, (W - w) // 2)
         win.bkgd(" ", cp(Colors.BAR))
         win.erase()
@@ -751,13 +770,13 @@ class Sheet:
             pass  # the bottom-right cell, as in Form.draw
         put(win, 0, 2, fit(" Keyboard shortcuts ", w - 4), cp(Colors.ACCENT_BAR) | curses.A_BOLD)
         for i, col in enumerate(cols):
-            x = 3 + i * self.COL
+            x = self.EDGE + i * (widths[0] + gap)
             for y, ln in enumerate(col[self.top:self.top + rows], pad):
                 if ln[0] == "head":
-                    put(win, y, x, fit(ln[1], w - x - 2), cp(Colors.ACCENT_BAR))
+                    put(win, y, x, fit(ln[1], widths[i]), cp(Colors.ACCENT_BAR))
                 elif ln[0] == "key":
-                    put(win, y, x, ln[1], cp(Colors.BAR) | curses.A_BOLD)
-                    put(win, y, x + 11, fit(ln[2], max(0, w - x - 13)), cp(Colors.BAR))
+                    put(win, y, x, fit(ln[1], widths[i]), cp(Colors.BAR) | curses.A_BOLD)
+                    put(win, y, x + self.KEY_W, fit(ln[2], max(0, widths[i] - self.KEY_W)), cp(Colors.BAR))
         more = self.top + rows < n
         hint = "↑↓ scroll · ? close" if more or self.top else "? or Esc to close"
         put(win, h - 2, 3, fit(hint, w - 6), cp(Colors.BAR) | curses.A_DIM)
@@ -789,7 +808,7 @@ class Sheet:
             elif ch in (curses.KEY_UP, "k"):
                 self.top -= 1
             elif ch in (curses.KEY_NPAGE, curses.KEY_PPAGE):
-                self.top += 8 if ch == curses.KEY_NPAGE else -8
+                self.top += self.page if ch == curses.KEY_NPAGE else -self.page
             elif ch in (curses.KEY_HOME, "g"):
                 self.top = 0
             elif ch in (curses.KEY_END, "G"):

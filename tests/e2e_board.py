@@ -1,4 +1,6 @@
 """End to end: the board, as you'd use it. Run: python3 -m unittest tests.e2e_board"""
+import time
+
 from tests.terminal_driver import E2E, day_after
 
 
@@ -35,6 +37,36 @@ class Basics(E2E):
         self.assertIn("done on an earlier day", b.screen())
         b.keys("?", pause=0.3)
         self.assertNotIn("done on an earlier day", b.screen())
+
+    def test_shortcuts_fit_any_window(self):
+        b = self.open(cols=120, rows=50)
+        b.keys("?", pause=0.3)
+        for cols, rows in ((200, 60), (120, 50), (90, 40), (79, 40)):       # two columns, with a space between
+            b.resize(cols, rows)
+            time.sleep(0.3)
+            both = [ln for ln in b.lines() if "add · break down a step" in ln]
+            self.assertRegex(both[0], r"a step {4,}\S", (cols, rows))
+            self.assertRegex(b.screen(), r"Tasks and routines {4,}Go to")
+            self.assertNotIn("…", b.screen(), (cols, rows))
+        for cols, rows in ((78, 40), (60, 20), (41, 24), (32, 14), (26, 10)):  # one: every line can be scrolled to
+            b.resize(cols, rows)
+            b.keys("Home", pause=0.3)
+            self.assertNotRegex(b.screen(), r"Tasks and routines +Go to")
+            seen = []
+            for _ in range(40):
+                seen += [ln for ln in b.lines() if ln not in seen]
+                if "▼" not in b.screen():
+                    break
+                b.keys("NPage", pause=0.12)
+            text = " ".join(" ".join(ln.strip(" │▲▼") for ln in seen).split())
+            for word in ("priority", "straight", "Upcoming", "Settings", "clear", "scroll", "Shift+drag"):
+                self.assertIn(word, text, (cols, rows))
+            if cols >= 32:
+                self.assertNotIn("…", "".join(ln for ln in seen if "│" in ln), (cols, rows))
+            b.keys("Home", pause=0.1)
+            b.mouse(5, 5, button=5)                                         # the wheel
+            self.assertIn("▲", b.screen(), (cols, rows))
+        self.assertHealthy(b)
 
     def test_any_window_size(self):
         self.home.lockin("add", "A task with a fairly long title for a small window")
