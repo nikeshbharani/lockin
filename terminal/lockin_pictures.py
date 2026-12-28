@@ -20,7 +20,8 @@ import time
 
 GAP = 0.22    # of a square and its gap together: GitHub's 3 of 13 pixels
 CORNER = 0.2  # a corner's radius, of the square: GitHub's 2 of 10
-RING, CLEAR = 2, 1  # pixels: the ring round the day picked, and the space inside it
+RING = 2      # pixels: the ring on the edge of the day picked, inside the square so that the gaps stay the same
+EDGE = 3      # pixels left free above and below the squares
 
 
 def supported(env=None) -> bool:
@@ -108,16 +109,15 @@ class Canvas:
 
     def square(self, x: int, y: int, w: int, h: int, colour: str, ring: str | None = None) -> None:
         r = max(2, round(CORNER * w))
+        inner = box(w - 2 * RING, h - 2 * RING, max(1, r - RING)) if ring else []
         for dy, (a, b) in enumerate(box(w, h, r)):
-            self.run(y + dy, x + a, x + b, colour)
-        if ring:
-            out = RING + CLEAR
-            outer, inner = box(w + 2 * out, h + 2 * out, r + out), box(w + 2 * CLEAR, h + 2 * CLEAR, r + CLEAR)
-            for dy, (a, b) in enumerate(outer):
-                i = dy - RING
-                hole = (inner[i][0] + RING, inner[i][1] + RING) if 0 <= i < len(inner) else (b, b)
-                self.run(y - out + dy, x - out + a, x - out + hole[0], ring)
-                self.run(y - out + dy, x - out + hole[1], x - out + b, ring)
+            if ring and 0 <= dy - RING < len(inner):
+                i, j = (RING + side for side in inner[dy - RING])
+                self.run(y + dy, x + a, x + i, ring)
+                self.run(y + dy, x + i, x + j, colour)
+                self.run(y + dy, x + j, x + b, ring)
+            else:
+                self.run(y + dy, x + a, x + b, ring or colour)
 
     def sixel(self) -> str:
         out = [f'\x1bP0;1;0q"1;1;{self.w};{self.h}']
@@ -141,24 +141,21 @@ class Canvas:
         return "".join(out) + "\x1b\\"
 
 
-def grid(weeks: list[list[str | None]], cell: tuple[int, int], picked: tuple[int, int] | None = None, ring: str = "",
-         margin: int = 0) -> str:
+def grid(weeks: list[list[str | None]], cell: tuple[int, int], picked: tuple[int, int] | None = None, ring: str = "") -> str:
     """The squares: a column a week, each a list of colours from Monday down. A week is two cells wide and a day one
-    high, so that clicks and the labels beside them line up. `picked` is the (week, weekday) with the ring; `margin`
-    is how many cells the picture has on either side, for a ring there to fit."""
+    high, so that clicks and the labels beside them line up. `picked` is the (week, weekday) with the ring."""
     cw, ch = cell
     rows = max(map(len, weeks), default=0)
     pitch, gap = 2 * cw, max(3, round(GAP * min(2 * cw, ch)))
     side = pitch - gap
     high = 7 * ch // 6 * 6 if rows > 1 else ch // 6 * 6  # (whole sixel bands, so it can't reach into the next line)
     h = min(side + 1, ch - gap)
-    edge = RING + CLEAR
-    canvas = Canvas(len(weeks) * pitch + 2 * margin * cw, high)
+    canvas = Canvas(len(weeks) * pitch, high)
     for w, days in enumerate(weeks):
         for d, colour in enumerate(days):
             if colour:
-                y = edge + round(d * (high - 2 * edge - h) / 6) if rows > 1 else min((ch - h) // 2, high - h)
-                canvas.square(margin * cw + w * pitch + gap // 2, y, side, h, colour, ring if picked == (w, d) else None)
+                y = EDGE + round(d * (high - 2 * EDGE - h) / 6) if rows > 1 else min((ch - h) // 2, high - h)
+                canvas.square(w * pitch + gap // 2, y, side, h, colour, ring if picked == (w, d) else None)
     return canvas.sixel()
 
 

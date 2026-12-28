@@ -174,8 +174,8 @@ class Squares(unittest.TestCase):
     def test_squares_are_rounded_evenly_spaced_and_the_same_size(self):
         for cell in ((12, 26), (12, 27), (8, 17), (6, 12), (10, 20), (24, 52)):
             with self.subTest(cell):
-                px = pixels(grid([[self.GREEN] * 7] * 3, cell, margin=1))
-                self.assertEqual(len(px[0]), 8 * cell[0])
+                px = pixels(grid([[self.GREEN] * 7] * 3, cell))
+                self.assertEqual(len(px[0]), 6 * cell[0])
                 self.assertEqual(len(px) % 6, 0)
                 self.assertLessEqual(len(px), 7 * cell[1])        # never into the line below
                 across = [n for on, n in runs(px[self.first_row(px) + cell[1] // 3])]
@@ -183,7 +183,7 @@ class Squares(unittest.TestCase):
                 self.assertEqual(across[2], across[4])
                 self.assertEqual(across[1] + across[2], 2 * cell[0])
                 self.assertGreater(across[1], 2 * across[2] - 1)  # a square is a good deal wider than a gap
-                middle = [row[cell[0] * 2] for row in px]
+                middle = [row[cell[0]] for row in px]
                 tall = [n for on, n in runs(middle) if on]
                 self.assertEqual((len(tall), len(set(tall))), (7, 1))
                 gaps = [n for on, n in runs(middle) if not on][1:-1]
@@ -192,26 +192,31 @@ class Squares(unittest.TestCase):
                 top = px[self.first_row(px)]
                 self.assertLess(sum(c is not None for c in top), 3 * across[1])  # the corners are cut
 
-    def test_the_ring_is_round_the_square_and_touches_neither_it_nor_its_neighbours(self):
-        for cell in ((12, 26), (12, 27), (10, 20), (24, 52)):
-            plain = pixels(grid([[self.GREEN] * 7] * 3, cell, margin=1))
+    def test_the_ring_is_on_the_squares_edge_and_leaves_the_gaps_alone(self):
+        for cell in ((12, 26), (12, 27), (8, 17), (6, 12), (10, 20), (24, 52)):
+            plain = pixels(grid([[self.GREEN] * 7] * 3, cell))
             for week, wd in ((0, 0), (1, 3), (2, 6), (0, 6), (2, 0)):
                 with self.subTest(cell=cell, picked=(week, wd)):
-                    px = pixels(grid([[self.GREEN] * 7] * 3, cell, (week, wd), self.RING, margin=1))
-                    ring = {(y, x) for y, row in enumerate(px) for x, c in enumerate(row) if c == self.RING}
-                    green = {(y, x) for y, row in enumerate(px) for x, c in enumerate(row) if c == self.GREEN}
-                    self.assertEqual(green, {(y, x) for y, row in enumerate(plain) for x, c in enumerate(row) if c})
+                    px = pixels(grid([[self.GREEN] * 7] * 3, cell, (week, wd), self.RING))
+                    painted = lambda rows: {(y, x) for y, row in enumerate(rows) for x, c in enumerate(row) if c}
+                    self.assertEqual(painted(px), painted(plain))    # the same shape, picked or not
+                    ring = {(y, x) for y, x in painted(px) if px[y][x] == self.RING}
                     ys, xs = [y for y, _ in ring], [x for _, x in ring]
-                    inside = {(y, x) for y, x in green if min(ys) < y < max(ys) and min(xs) < x < max(xs)}
-                    self.assertEqual(len(inside) * 21, len(green))         # one square of the 21, all of it
-                    for y, x in ring:                                       # and a clear pixel inside the ring
-                        self.assertFalse({(y, x - 1), (y, x + 1), (y - 1, x), (y + 1, x)} & inside)
-                    iy, ix = [y for y, _ in inside], [x for _, x in inside]
-                    self.assertEqual((min(iy) - min(ys), max(ys) - max(iy), min(ix) - min(xs), max(xs) - max(ix)), (3,) * 4)
+                    top, bottom, left, right = min(ys), max(ys), min(xs), max(xs)
+                    self.assertEqual((left // (2 * cell[0]), right // (2 * cell[0])), (week, week))
+                    for y, x in painted(px):
+                        if top <= y <= bottom and left <= x <= right:
+                            deep = min(y - top, bottom - y, x - left, right - x)
+                            if deep < 2:
+                                self.assertIn((y, x), ring)
+                            elif deep > 3:                           # (the corners are a little thicker)
+                                self.assertNotIn((y, x), ring)
+                    middle = px[(top + bottom) // 2][left:right + 1]
+                    self.assertEqual([n for on, n in runs([c if c == self.RING else None for c in middle]) if on], [2, 2])
 
     def test_days_to_come_and_a_key_one_row_high(self):
-        px = pixels(grid([[self.GREEN] * 7, [self.GREEN] * 2, []], (12, 26), margin=1))
-        self.assertTrue(all(c is None for row in px[60:] for c in row[36:]))
+        px = pixels(grid([[self.GREEN] * 7, [self.GREEN] * 2, []], (12, 26)))
+        self.assertTrue(all(c is None for row in px[60:] for c in row[24:]))
         px = pixels(grid([[self.GREEN]] * 5, (12, 27)))
         self.assertLessEqual(len(px), 27)
         self.assertEqual(len(px[0]), 120)

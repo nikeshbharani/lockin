@@ -52,8 +52,8 @@ class Insights(E2E):
         shown, _ = written()
         mon = next(n for n, ln in enumerate(b.lines()) if ln.startswith("  Mon"))
         key = next(n for n, ln in enumerate(b.lines()) if "Less" in ln)
-        self.assertEqual([(y, x) for y, x, _ in shown[-2:]], [(mon + 1, 7), (key + 1, b.lines()[key].index("Less") + 6)])
-        self.assertEqual(shown[-2][2] * 10, shown[-1][2] * 92)  # 45 weeks and the margins; 5 squares
+        self.assertEqual([(y, x) for y, x, _ in shown[-2:]], [(mon + 1, 8), (key + 1, b.lines()[key].index("Less") + 6)])
+        self.assertEqual(shown[-2][2] * 10, shown[-1][2] * 90)  # 45 weeks; 5 squares
         self.assertNotIn("■", b.screen())
         self.assertRegex(b.lines()[key], r"Less {12}More")
         b.keys("Up", pause=0.3)
@@ -73,7 +73,7 @@ class Insights(E2E):
         b.keys("1", pause=0.3)
         shown, text = written()
         self.assertEqual(shown, [])
-        self.assertEqual(len(re.findall(r"\x1b\[\d+;7H\x1b\[92X", text)), 7)  # wiped
+        self.assertEqual(len(re.findall(r"\x1b\[\d+;8H\x1b\[90X", text)), 7)  # wiped
         b.keys("4", "?", pause=0.3)
         written()
         b.resize(90, 30)                            # the board behind the shortcuts is drawn afresh, pictures too

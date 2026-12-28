@@ -1467,13 +1467,11 @@ class App:
                 lv = days[(d - ins.start).days].level
                 fill = colours[0 if lv is None else lv + 1]
                 x, cy = gx + (w - first) * pitch, gy + wd * pitch
-                if d == cursor:  # a ring in the gap around it, so the square keeps its size and colour
-                    rw = px(2)
-                    ring = p.muted if self.kb and ins.listed else p.accent  # grey while the list has the arrow keys
-                    img = ui.art.square(cell + 2 * rw, radius + rw, fill, p.surf, ring, rw)
-                    cv.create_image(x - rw, cy - rw, image=img, anchor="nw", tags=tag)
-                else:
-                    cv.create_image(x, cy, image=ui.art.square(cell, radius, fill, p.surf), anchor="nw", tags=tag)
+                ring = None
+                if d == cursor:  # on its edge, so the gaps stay the same; grey while the list has the arrow keys
+                    ring = p.muted if self.kb and ins.listed else p.accent
+                cv.create_image(x, cy, image=ui.art.square(cell, radius, fill, p.surf, ring, 1.5 * ui.S),
+                                anchor="nw", tags=tag)
         grid_bottom = gy + 7 * pitch - gap
         arrows = {}
         if first > 0:

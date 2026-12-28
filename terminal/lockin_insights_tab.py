@@ -19,7 +19,7 @@ CELL_W = 2    # a square and the gap after it
 # the shades in a picture: nothing due, none done, then GitHub's own greens
 DARK = ("#2b2d31", "#50535a", "#0e4429", "#006d32", "#26a641", "#39d353")
 LIGHT = ("#ebedf0", "#c6cbd1", "#9be9a8", "#40c463", "#30a14e", "#216e39")  # for a light background
-RING, RING_LIGHT, RING_QUIET = "#af87ff", "#875faf", "#808080"  # round the day picked; quiet while the list has the arrow keys
+RING, RING_LIGHT, RING_QUIET = "#af87ff", "#875faf", "#808080"  # on the edge of the day picked; quiet while the list has the arrow keys
 # Without 256 colours the shade is in the glyph: nothing due, none done, then a third, two thirds, most, all
 GLYPHS = ("·", "□", "░", "▒", "▓", "█")
 WEEKDAY_LABELS = {0: "Mon", 2: "Wed", 4: "Fri"}
@@ -360,8 +360,8 @@ class InsightsTab:
             shades = [colours[0 if lv is None else lv + 1] for lv in levels]
             weeks = [shades[w * 7:w * 7 + 7] if w >= 0 else [] for w in range(first, last + 1)]
             week, wd = divmod((cursor - ins.start).days, 7)
-            Pictures.want(y, x0 - 1, 7, shown * CELL_W + 2,
-                          grid(weeks, cell, (week - first, wd), RING_QUIET if self.sel is not None else RING_LIGHT if Colors.light else RING, margin=1))
+            Pictures.want(y, x0, 7, shown * CELL_W,
+                          grid(weeks, cell, (week - first, wd), RING_QUIET if self.sel is not None else RING_LIGHT if Colors.light else RING))
         for w in range(max(0, first), last + 1):
             for wd in range(7):
                 d = ins.start + timedelta(weeks=w, days=wd)
