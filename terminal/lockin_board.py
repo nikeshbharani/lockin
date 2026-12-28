@@ -95,6 +95,7 @@ class App:
         self.insights = InsightsTab(store)
         self.goals = GoalsTab(self)
         self.settings = SettingsView(self)
+        self.gear = gear_icon()
         self.names: dict[str, str] = {}  # goal step id -> its goal's name, as of the last draw
         self.msg = ""
         self.confirm: tuple[str, callable] | None = None
@@ -166,16 +167,17 @@ class App:
         prog, streak = f"{done}/{planned} done", self.store.streak(today)
         # "2/11 done · 6-day streak" on the right. When narrow the date is shortened first, then the streak goes.
         full, short, tail = today.strftime("· %A %d %B"), today.strftime("· %a %d %b"), f" · {streak}-day streak"
+        gear = self.gear if len(self.gear) == 1 or W >= 64 else "⚙"
         for day, end in ((full, tail), (short, tail), (full, ""), (short, ""), ("", "")):
-            at = W - 5 - len(prog + end)  # (then the ⚙)
+            at = W - 4 - len(gear) - len(prog + end)
             if 8 + len(day) + 2 <= at:
                 break
         settings = self.view == "settings"
         if at < 8:  # hardly any room: the count matters more
             at += 3
         else:
-            put(s, 0, W - 3, "⚙", cp(Colors.ACCENT_BAR if settings else Colors.BAR) | (curses.A_BOLD if settings else 0))
-            Mouse.on(0, W - 5, 5, lambda dx, double: ",")
+            put(s, 0, W - 2 - len(gear), gear, cp(Colors.ACCENT_BAR if settings else Colors.BAR) | (curses.A_BOLD if settings else 0))
+            Mouse.on(0, W - 4 - len(gear), len(gear) + 4, self.to_settings)
         at, self.streak_shown = max(0, at), bool(end)
         put(s, 0, 8, day, cp(Colors.BAR))
         put(s, 0, at, prog, cp(Colors.OK_BAR) if planned and done == planned else cp(Colors.BAR))
@@ -238,16 +240,19 @@ class App:
         if self.reminders_off_warning():
             text = " Reminders are off · turn them on in Settings (,) "
             put(s, H - 2, 3, text, cp(Colors.MED) | curses.A_BOLD)
-            Mouse.key(H - 2, 3, text, ",")
+            Mouse.on(H - 2, 3, vlen(text), self.to_settings)
         if self.confirm:
-            put(s, H - 1, 1, self.confirm[0] + "  (y/n)", cp(Colors.HIGH) | curses.A_BOLD)
+            ask = fit(self.confirm[0], max(1, W - 10))  # (the y/n always shows)
+            put(s, H - 1, 1, ask + "  (y/n)", cp(Colors.HIGH) | curses.A_BOLD)
             Mouse.clear()  # only the question can be clicked: y is yes, and anywhere else no
             Mouse.on(0, 0, W, lambda dx, double: "n", H)
-            Mouse.key(H - 1, 1 + vlen(self.confirm[0]) + 2, "(y", "y")
+            Mouse.key(H - 1, 1 + vlen(ask) + 2, "(y", "y")
         elif self.msg:
-            put(s, H - 1, 1, self.msg, cp(Colors.HIGH) | curses.A_BOLD if self.msg_bad else cp(Colors.OK))
+            before, undo, after = self.msg.partition("(u to undo)")
+            if undo and vlen(self.msg) > W - 2:  # a long name gives way to the undo
+                before = fit(before.rstrip(), max(1, W - 5 - len(undo))) + "  "
+            put(s, H - 1, 1, before + undo + after, cp(Colors.HIGH) | curses.A_BOLD if self.msg_bad else cp(Colors.OK))
             Mouse.on(H - 1, 0, W, lambda dx, double: setattr(self, "msg", ""))  # a click brings the hints back
-            before, undo, _ = self.msg.partition("(u to undo)")
             if undo:
                 Mouse.key(H - 1, 1 + vlen(before), undo, "u")
         else:
@@ -288,6 +293,10 @@ class App:
         return "  ".join(hints)
 
     # ---- the mouse ----
+    @staticmethod
+    def to_settings(dx, double):
+        return None if double else ","  # (a double-click would open it and close it again)
+
     def clicked(self, select, id_, enter="\n", box=False):
         """What a click on a row does: `select` it, and a double-click opens it. On its box: a tick."""
         def act(dx, double):
@@ -761,7 +770,7 @@ class App:
         if ch in ("q", "Q"):
             return True
         if ch == curses.KEY_MOUSE:  # (what was clicked may have moved)
-            Mouse.read()
+            Mouse.skip()
             self.msg = "It's a new day, so the board has changed: click that again"
             return False
         if self.tab in (self.GOALS, self.INSIGHTS) and self.view == "today":
@@ -1110,6 +1119,20 @@ def pick_terminal() -> str:
             os.environ["TERM"] = other
             return f"Terminal type “{term or 'not set'}” can't show the board, so LockIN treats your terminal as {other}"
     return ""
+
+
+def gear_icon(env=None) -> str:
+    """What opens Settings, at the top right: a Nerd Font's gear if there's one here. The ordinary ⚙ is hardly more
+    than a dot in most fonts, so without one it's the word."""
+    env = os.environ if env is None else env
+    if env.get("TERM") == "linux" or env.get("SSH_CONNECTION"):
+        return "Settings"  # (the console can't show it; over ssh the fonts are the other computer's)
+    try:
+        fonts = subprocess.run(["fc-list", ":charset=f013", "family"], capture_output=True, text=True, errors="replace",
+                               timeout=1, check=False).stdout
+    except (OSError, subprocess.SubprocessError):
+        return "Settings"
+    return "\uf013" if "Nerd Font" in fonts else "Settings"
 
 
 def run_tui(store: Store) -> None:

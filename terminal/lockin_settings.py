@@ -9,7 +9,7 @@ from pathlib import Path
 
 from lockin_copy import Exists, here, latest, load_copy, new_name, read_copy, save_copy, short, typed_path
 from lockin_dates import date_example
-from lockin_forms import Colors, Field, Form, Mouse, cp, fit, put, vlen
+from lockin_forms import Again, Colors, Field, Form, Mouse, cp, fit, put, vlen
 from lockin_pictures import Pictures
 from lockin_timer import install_timer, remove_timer
 
@@ -194,17 +194,17 @@ class SettingsView:
 
     # ---------- copies ----------
     def save(self) -> None:
-        asked: list[Path] = []  # the copy it said is there already: Enter again replaces it
+        asked: list[Path] = []  # the copy it said is there already: saving again replaces it
 
-        def check(v):
+        def save(v):
             path = typed_path(v["path"])
             try:
                 return {"path": save_copy(self.store, path, replace=path in asked)}
             except Exists as e:
                 asked.append(path)
-                raise ValueError(f"{e}: Enter again replaces it") from e
+                raise Again(f"{e}: save again to replace it") from e
         res = Form("Save a copy", [Field("path", "File", "text", short(new_name(Path.home())),
-                                         help="Enter save · Esc cancel. A folder works too")]).run(self.app.scr, check)
+                                         help="Enter save · Esc cancel. A folder works too")]).run(self.app.scr, save, lambda v: typed_path(v["path"]))
         if res:
             self.app.msg = f"Saved to {short(res['path'])}"
 

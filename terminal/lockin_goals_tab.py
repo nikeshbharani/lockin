@@ -280,7 +280,7 @@ class GoalsTab:
                 kw = validate_goal(values, order=order)
                 app.do(f"add goal “{kw['title'].strip()}”", lambda: made.append(store.add_goal(**kw)))
                 return kw
-            if goal_form(None, order).run(app.scr, save):
+            if goal_form(None, order).run(app.scr, save, lambda v: validate_goal(v, order=order)):
                 self.open(store.goal_view(), made[0])
                 app.msg = f"Added “{made[0].title}”: now its first step (a)"
             return
@@ -294,7 +294,7 @@ class GoalsTab:
             app.do(f"add “{kw['title'].strip()}”", lambda: made.append(
                 store.add_step(parent.id, after=None if under or not cur else cur.id, **kw)))
             return kw
-        if step_form(None, parent.title, order=order).run(app.scr, save):
+        if step_form(None, parent.title, order=order).run(app.scr, save, lambda v: validate_step(v, order=order)):
             self.show(made[0].id)
             now = store.goal_view()
             here = now.task(now.by_id[made[0].id]) is not None
@@ -304,12 +304,15 @@ class GoalsTab:
         app, store, order = self.app, self.store, self.store.date_order
         step = bool(g.parent_id)
 
+        def check(values):
+            return (validate_step if step else validate_goal)(values, g, order)
+
         def save(values):
-            kw = (validate_step if step else validate_goal)(values, g, order)
+            kw = check(values)
             app.do(f"edit “{g.title}”", lambda: store.update_goal(g.id, **kw))
             return kw
         form = step_form(g, "", bool(v.children(g.id)), order) if step else goal_form(g, order)
-        if form.run(app.scr, save):
+        if form.run(app.scr, save, check):
             app.msg = f"{'Step' if step else 'Goal'} updated"
 
     def delete(self, v: GoalView, g: Goal) -> None:

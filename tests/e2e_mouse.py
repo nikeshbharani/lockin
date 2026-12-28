@@ -75,6 +75,7 @@ class Lists(E2E):
         b.click("undo/redo", 6)                                  # the "redo" half
         self.assertNotIn("Task 01", [t for t, _ in self.home.board()])
         b.click("Redid")
+        time.sleep(0.5)                                          # (not a double-click on what comes there)
         b.click("a add")
         b.type("By mouse")
         b.click(" Save ", 2)
@@ -83,7 +84,13 @@ class Lists(E2E):
         b.click("? keys")
         self.assertIn("Keyboard shortcuts", b.screen())
         self.assertIn("select text", b.screen())
-        b.mouse(5, 5)
+        for text in ("Tasks and routines", "change priority", "Keyboard shortcuts"):
+            b.click(text)                                        # on it: it stays
+            self.assertIn("Keyboard shortcuts", b.screen())
+        b.mouse(5, 1)                                            # beside it
+        self.assertNotIn("Keyboard shortcuts", b.screen())
+        b.click("? keys")
+        b.click("? close")
         self.assertNotIn("Keyboard shortcuts", b.screen())
         b.click("q quit")
         time.sleep(0.4)
@@ -208,8 +215,185 @@ class Forms(E2E):
         b.keys("a", pause=0.2)
         b.click(" Save ", 1)
         self.assertIn("Give the task a name", b.screen())
-        b.mouse(1, 1)                                            # outside: nothing is lost
-        self.assertIn("New task", b.screen())
+        b.mouse(1, 1)                                            # outside, and nothing was typed
+        self.assertNotIn("New task", b.screen())
+
+    ASK, CANT = "Save your changes?", "Can't save this yet"
+
+    def edit(self, *typed):
+        self.home.lockin("add", "Report")
+        b = self.open()
+        b.click("Report", times=2)
+        self.assertIn("Edit task", b.screen())
+        if typed:
+            b.type(*typed)
+        return b
+
+    def test_a_click_outside_closes_a_form_without_changes(self):
+        b = self.edit()
+        b.click("Edit task")                                     # on its frame, a label, a blank spot: it stays
+        b.click("Priority  ")
+        b.click("Added")
+        self.assertIn("Edit task", b.screen())
+        b.keys("Up", "End", "x", "BSpace", pause=0.1)            # typed and taken back: no change
+        b.mouse(2, 12)                                           # over the Routines tab: only closes it
+        self.assertNotIn("Edit task", b.screen())
+        self.assertIn("[ ] !!", b.screen())
+        self.assertHealthy(b)
+
+    def outside(self, b, times=1):
+        """A click beside whatever is open, each time somewhere else, so that two aren't a double-click."""
+        self.at = (getattr(self, "at", 0) + 1) % 3
+        b.mouse(2 * self.at, 0, times=times)
+
+    def test_changes_are_saved_or_discarded_by_mouse(self):
+        b = self.edit(" two")
+        self.outside(b, 2)                                   # (a double-click asks too)
+        self.assertIn(self.ASK, b.screen())
+        b.click(self.ASK)                                        # on the question, but not on a button
+        self.assertIn(self.ASK, b.screen())
+        self.outside(b)                                            # beside it: back to the form
+        self.assertNotIn(self.ASK, b.screen())
+        self.assertIn("Report two", b.screen())
+        b.type("!")                                              # which goes on where it was
+        self.outside(b)
+        b.resize(70, 20)
+        self.assertIn(self.ASK, b.screen())
+        b.click("  Save    ", 3)
+        self.assertEqual(self.home.board(), [("Report two!", 0)])
+        self.assertNotIn("Edit task", b.screen())
+        b.click("Report", times=2)
+        b.type("zz")
+        self.outside(b)
+        b.click("Discard", 2)
+        self.assertNotIn("Edit task", b.screen())
+        self.assertEqual(self.home.board(), [("Report two!", 0)])
+        self.assertHealthy(b)
+
+    def test_the_question_by_keys(self):
+        b = self.edit()
+        for keys, title, open_ in ((["Escape"], "Report", True), (["d", "Right", "Left", "Tab", "Tab", "Right", "Escape"], "Report", True),
+                                   (["Right", "Enter"], "Report", False), (["Enter"], "Reportz", False),
+                                   (["Right", "Right", "Left", "Enter"], "Reportzz", False), (["Tab", "Space"], "Reportzz", False)):
+            if "Edit task" not in b.screen():
+                b.keys("e", pause=0.2)
+            b.keys("End", "z", pause=0.1) if "Reportz " not in b.screen() or title != "Report" else None
+            self.outside(b)
+            self.assertIn(self.ASK, b.screen(), keys)
+            b.keys(*keys, pause=0.12)
+            time.sleep(0.2)
+            self.assertNotIn(self.ASK, b.screen(), keys)
+            self.assertEqual(self.home.board(), [(title, 0)], keys)
+            self.assertEqual("Edit task" in b.screen(), open_, keys)
+        b.keys("e", "z", "Escape", pause=0.2)                    # Esc in the form: as ever, no question
+        self.assertNotIn("Edit task", b.screen())
+        self.assertNotIn(self.ASK, b.screen())
+        self.assertEqual(self.home.board(), [("Reportzz", 0)])
+
+    def test_something_wrong_offers_to_keep_editing(self):
+        b = self.edit()
+        y, x = b.find("--:--")
+        b.mouse(y, x)
+        b.type("99")
+        b.keys("Up", "Up", pause=0.1)                            # in another field by now
+        self.outside(b)
+        self.assertIn(self.CANT, b.screen())
+        self.assertNotIn("  Save    ", b.screen())               # there's no Save that couldn't work
+        b.click("Keep editing", 2)
+        self.assertNotIn(self.CANT, b.screen())
+        self.assertIn("Edit task", b.screen())
+        self.assertEqual(b.cursor()[1], y)                       # in the field it's about
+        b.keys("C-u", pause=0.1)
+        b.type("9:30")
+        self.outside(b)
+        self.assertIn(self.ASK, b.screen())
+        b.click("  Save    ", 3)
+        self.assertEqual(self.home.sql("SELECT time FROM tasks"), [("09:30",)])
+        b.click("Report", times=2)                               # no name at all: discard it
+        b.keys("C-u", pause=0.1)
+        self.outside(b)
+        self.assertIn("Give the task a name", b.screen())
+        b.click("Discard", 2)
+        self.assertNotIn("Edit task", b.screen())
+        self.assertEqual(self.home.board(), [("Report", 0)])
+        self.assertHealthy(b)
+
+    def test_goals_and_routines_ask_and_say_what_is_wrong(self):
+        b = self.open()
+        b.keys("2", "a", pause=0.2)                              # a new routine has a reminder, which needs a time
+        b.type("Gym")
+        self.outside(b)
+        self.assertIn("Reminders need a time", " ".join(b.screen().replace("│", " ").split()))
+        b.click("Keep editing", 2)
+        b.type("7")                                              # it's in Time already
+        self.outside(b)
+        b.click("  Save    ", 3)
+        self.assertEqual(self.home.sql("SELECT title, time FROM routines"), [("Gym", "07:00")])
+        b.keys("3", "a", pause=0.2)
+        b.type("Learn Rust")
+        b.click("Deadline")
+        b.type("2020-01-01")
+        self.outside(b)
+        if self.ASK in b.screen():                               # only the saving finds out
+            b.click("  Save    ", 3)
+        self.assertIn(self.CANT, b.screen())
+        self.assertEqual(self.home.sql("SELECT title FROM goals"), [])
+        b.click("Keep editing", 2)
+        b.click("Deadline")
+        b.keys("C-u", pause=0.1)
+        self.outside(b)
+        b.click("  Save    ", 3)
+        self.assertEqual(self.home.sql("SELECT title FROM goals"), [("Learn Rust",)])
+        self.assertHealthy(b)
+
+    def test_the_question_in_small_windows(self):
+        b = self.edit(" two")
+        for cols, rows in ((40, 12), (30, 8), (24, 9), (21, 6)):
+            b.resize(cols, rows)
+            self.outside(b)
+            self.assertIn("Save", b.screen(), (cols, rows))
+            self.assertIn("  Discard  ", b.screen(), (cols, rows))
+            b.keys("Escape", pause=0.2)
+            self.assertNotIn("  Discard  ", b.screen(), (cols, rows))
+        self.outside(b)
+        for cols, rows in ((10, 4), (3, 2), (1, 1), (90, 24)):
+            b.resize(cols, rows)
+        b.click("Discard", 1)
+        self.assertEqual(self.home.board(), [("Report", 0)])
+        self.assertHealthy(b)
+
+    def test_more_clicks_than_two(self):
+        """The extra ones aren't for what the first ones opened or closed."""
+        self.home.lockin("add", "Report")
+        b = self.open()
+        b.click("Report", times=4)
+        self.assertIn("Edit task", b.screen())
+        time.sleep(0.6)
+        y, x = [(y, ln.index("[ ]")) for y, ln in enumerate(b.lines()) if ln.startswith("  [ ]")][0]
+        b.mouse(y, x, times=2)                                   # beside the form, over the task's box
+        self.assertNotIn("Edit task", b.screen())
+        self.assertEqual(self.home.board(), [("Report", 0)])
+        time.sleep(0.6)
+        b.click("d delete", times=2)
+        self.assertEqual(self.home.board(), [])
+        self.assertIn("(u to undo)", b.screen())
+
+    def test_a_double_click_may_move_a_little(self):
+        self.home.lockin("add", "Report")
+        b = self.open()
+        y, x = b.find("Report")
+        b.mouse(y, x)
+        b.mouse(y, x + 1)
+        self.assertIn("Edit task", b.screen())
+
+    def test_long_names_leave_room_for_the_answers(self):
+        self.home.lockin("routine", "A routine with a very long name indeed, longer than the window is", "--daily")
+        b = self.open(cols=60)
+        b.keys("2", "d", pause=0.2)
+        b.click("(y/n)", 1)
+        self.assertIn("No routines yet", b.screen())
+        b.click("(u to undo)", 3)
+        self.assertIn("A routine with", b.screen())
 
     def test_done_back_then(self):
         self.home.lockin("add", "Report")
@@ -219,6 +403,9 @@ class Forms(E2E):
         self.assertIn("Thu 24 Dec", b.screen())
         b.click("‹ Thu 24 Dec")
         self.assertIn("Wed 23 Dec", b.screen())
+        b.mouse(1, 1)                                             # outside, with another day picked: it asks
+        self.assertIn("Save your changes?", b.screen())
+        b.mouse(1, 5)                                             # and back
         b.click(" 22 ", 1)
         self.assertIn("Tue 22 Dec", b.screen())
         b.click(" Save ", 1)
@@ -239,6 +426,7 @@ class GoalsAndInsights(E2E):
         b.click("Esc back")
         b.click("Next: one", times=2)                            # either line of a goal opens it
         self.assertIn("[ ] one", b.screen())
+        time.sleep(0.5)
         b.tick("[ ] one")
         self.assertIn("[✓] one", "\n".join(b.lines()))
         b.click("two", times=2)

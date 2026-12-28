@@ -1,4 +1,5 @@
 """End to end: the terminal app's Settings, saving and loading a copy. Run: python3 -m unittest tests.e2e_settings"""
+import time
 import json
 import re
 import sqlite3
@@ -7,7 +8,7 @@ import sys
 import unittest
 from pathlib import Path
 
-from tests.terminal_driver import LAUNCH, E2E, Home, day_after
+from tests.terminal_driver import GEAR, LAUNCH, E2E, Home, day_after
 
 # a systemctl that remembers whether the timer is on
 SYSTEMCTL = """#!/bin/sh
@@ -140,7 +141,7 @@ class Page(SettingsE2E):
         self.assertIn("The mouse is off", self.home.lockin("mouse").stdout)
         b.keys("Right", pause=0.3)
         self.assertEqual((self.on(b, "Mouse"), grabbed(), self.settings().get("mouse")), ("On", "1", None))
-        b.click("⚙")
+        b.click(GEAR)
         self.assertNotIn("Save a copy", b.screen())
         self.assertHealthy(b)
 
@@ -272,7 +273,7 @@ class Copies(SettingsE2E):
         self.assertIn("Saved to ~/My files/a copy.db", attempt("'~/My files/a copy'"))
         self.home.lockin("add", "Later")
         b.keys("Enter", pause=0.2)
-        self.assertIn("Enter again replaces it", attempt("~/My files/a copy.db"))
+        self.assertIn("save again to replace it", attempt("~/My files/a copy.db"))
         b.keys("Enter", pause=0.4)
         self.assertIn("Saved to", b.lines()[-1])
         db = sqlite3.connect(self.home.dir / "My files" / "a copy.db")
@@ -352,7 +353,7 @@ class Copies(SettingsE2E):
 class TheMouse(SettingsE2E):
     def test_everything_by_clicking(self):
         b = self.open()
-        b.click("⚙")
+        b.click(GEAR)
         self.assertIn("Save a copy", b.screen())
         b.click("Month first", 2)
         self.assertEqual((self.on(b, "Typed dates"), self.settings()["date_order"]), ("Month first", "mdy"))
@@ -379,21 +380,42 @@ class TheMouse(SettingsE2E):
         b.click("Load a copy")
         b.click(" Next ·", 2)
         self.assertIn("Replace everything", b.screen())
-        b.mouse(1, 1)                                            # outside: nothing
-        self.assertIn("Replace everything", b.screen())
+        b.mouse(1, 1)                                            # outside: no
+        self.assertIn("Nothing was changed", b.screen())
+        b.click("Load a copy")
+        b.click(" Next ·", 2)
         b.click(" Load ·", 2)
         self.assertIn("Loaded 2 tasks", b.screen())
         b.click("Loaded")
         b.click(",/Esc back", 3)
         self.assertNotIn("Save a copy", b.screen())
-        b.click("⚙", 1)                                          # beside it will do
+        b.click(GEAR, 1)                                          # beside it will do
         b.click(" Routines", 2)
         self.assertIn("Gym", b.screen())
         self.assertHealthy(b)
 
+    def test_the_gear_without_a_font_for_it(self):
+        (self.home.bin / "fc-list").write_text("#!/bin/sh\n")
+        b = self.open()
+        self.assertTrue(b.lines()[0].rstrip().endswith("streak  Settings"), b.lines()[0])
+        b.click("Settings", 7)
+        self.assertIn("Save a copy", b.screen())
+        b.resize(50, 20)                                         # no room for the word
+        b.click("⚙")
+        self.assertNotIn("Save a copy", b.screen())
+        self.assertHealthy(b)
+
+    def test_a_double_click_on_the_gear_opens_it_once(self):
+        b = self.open()
+        b.click(GEAR, times=2)
+        self.assertIn("Save a copy", b.screen())
+        time.sleep(0.5)
+        b.click("Save a copy", times=2)                          # its form stays open too
+        self.assertIn(" Save · Cancel ", b.screen())
+
     def test_narrow_only_the_choice_that_is_on(self):
         b = self.open(cols=40, rows=16)
-        b.click("⚙")
+        b.click(GEAR)
         self.assertNotIn("Year first", b.screen())
         b.click("‹ Auto ›", 3)                                   # a click goes to the next, on ‹ to the one before
         self.assertIn("‹ Day first ›", b.screen())

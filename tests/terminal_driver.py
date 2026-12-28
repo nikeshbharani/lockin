@@ -21,6 +21,9 @@ LAUNCH = Path(__file__).resolve().parent / "run_lockin.py"
 STRIKE = "\u0336"  # finished tasks are drawn struck through, a stroke after every letter
 
 
+GEAR = "\uf013"  # what opens Settings
+
+
 class Home:
     """A throwaway home folder, with notify-send and systemctl stand-ins so nothing reaches your desktop."""
 
@@ -29,6 +32,7 @@ class Home:
         self.bin = self.dir / "bin"
         self.bin.mkdir()
         (self.bin / "notify-send").write_text("#!/bin/sh\nexit 0\n")
+        (self.bin / "fc-list").write_text("#!/bin/sh\necho Some Nerd Font\n")  # (for the gear at the top right)
         # with systemd=True, systemctl "works" and writes what it was asked to a log
         (self.bin / "systemctl").write_text('#!/bin/sh\necho "$@" >> "$HOME/systemctl.log"\nexit 0\n' if systemd
                                             else "#!/bin/sh\nexit 1\n")

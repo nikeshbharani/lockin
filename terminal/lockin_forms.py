@@ -1,6 +1,7 @@
 """LockIN's terminal screens, the parts: colours, text drawing, the add/edit forms and the pop-up boxes."""
 from __future__ import annotations
 
+import contextlib
 import curses
 import textwrap
 import time
@@ -142,12 +143,15 @@ class Mouse:
     """Clicks and the wheel. What's drawn says what a click on it does: every draw() starts with clear() and then
     calls on() for each spot. A spot's action gets the column inside it and whether it's a double-click; it may
     return a key, which then does what it always does."""
-    DOUBLE = 0.4  # seconds between the clicks of a double-click
+    DOUBLE = 0.5  # seconds between the clicks of a double-click, at most
+    NEAR = 1      # and columns: a finger on a trackpad moves a little
+    OUTSIDE = "outside"  # the "key" for a click beside a pop-up
     # the keys that a footer hint names
     KEYS = {"␣": " ", "⏎": "\n", "Enter": "\n", "Esc": "\x1b", "Tab": "\t", "Bksp": "\x7f", "↑": curses.KEY_UP, "↓": curses.KEY_DOWN,
             "←": curses.KEY_LEFT, "→": curses.KEY_RIGHT, "⇧↑": curses.KEY_SR, "⇧↓": curses.KEY_SF}
     spots: list[tuple] = []
     last = (0.0, -1, -1)  # the click before: when and where
+    before: list[tuple] = []  # and the spots there were then
 
     @staticmethod
     def start() -> None:
@@ -174,6 +178,23 @@ class Mouse:
         cls.spots.append((y, x, h, w, act))
 
     @classmethod
+    def popup(cls, H: int, W: int, win) -> None:
+        """For a pop-up over a screen of H×W: a click beside it is OUTSIDE, one on it does nothing by itself."""
+        cls.on(0, 0, W, lambda dx, double: None if double else cls.OUTSIDE, H)
+        (y, x), (h, w) = win.getbegyx(), win.getmaxyx()
+        cls.on(y, x, w, lambda dx, double: None, h)
+
+    @staticmethod
+    def _at(spots: list[tuple], y: int, x: int) -> tuple | None:
+        return next((s for s in reversed(spots) if s[0] <= y < s[0] + s[2] and s[1] <= x < s[1] + s[3]), None)
+
+    @staticmethod
+    def skip() -> None:
+        """After KEY_MOUSE: takes the click and does nothing."""
+        with contextlib.suppress(curses.error):
+            curses.getmouse()
+
+    @classmethod
     def read(cls) -> tuple[int, object]:
         """After KEY_MOUSE: (-1 or 1 for the wheel up or down, the key a click stands for)."""
         try:
@@ -187,12 +208,12 @@ class Mouse:
         if not what & curses.BUTTON1_PRESSED:
             return 0, None
         now = time.monotonic()
-        double = now - cls.last[0] < cls.DOUBLE and cls.last[1:] == (y, x)
-        cls.last = (now, y, x)
-        for sy, sx, h, w, act in reversed(cls.spots):
-            if sy <= y < sy + h and sx <= x < sx + w:
-                return 0, act(x - sx, double)
-        return 0, None
+        double = now - cls.last[0] < cls.DOUBLE and cls.last[1] == y and abs(cls.last[2] - x) <= cls.NEAR
+        spot, was = cls._at(cls.spots, y, x), cls._at(cls.before, y, x)
+        cls.last, cls.before = (now, y, x), cls.spots
+        if spot is None or double and (was is None or was[:3] != spot[:3]):
+            return 0, None  # (the first click put something else here: the second wasn't meant for it)
+        return 0, spot[4](x - spot[1], double)
 
     @classmethod
     def key(cls, y: int, x: int, text: str, key) -> None:
@@ -220,16 +241,18 @@ class Mouse:
             x += vlen(hint) + 2
 
 
-def save_cancel(win, h: int, w: int, action: str = "Save") -> None:
-    """A form's buttons, on its bottom edge."""
-    text = f" {action} · Cancel "
-    if w < len(text) + 8:
+def put_buttons(win, h: int, w: int, buttons: list[tuple[str, str]]) -> None:
+    """A pop-up's (name, key) buttons, on its bottom edge. The last ones go when there's no room."""
+    while buttons and (width := sum(len(name) + 3 for name, _ in buttons) - 1) + 4 > w:
+        buttons = buttons[:-1]
+    if not buttons:
         return
-    x = w - len(text) - 2
-    put(win, h - 1, x, text, cp(Colors.BAR))
     y0, x0 = win.getbegyx()
-    Mouse.key(y0 + h - 1, x0 + x, f" {action} ", "\n")
-    Mouse.key(y0 + h - 1, x0 + x + len(action) + 3, " Cancel ", "\x1b")
+    x = w - width - 2
+    put(win, h - 1, x, " " + " · ".join(name for name, _ in buttons) + " ", cp(Colors.BAR))
+    for name, key in buttons:
+        Mouse.key(y0 + h - 1, x0 + x, f" {name} ", key)
+        x += len(name) + 3
 
 
 class Field:
@@ -293,6 +316,7 @@ class Form:
         self.info = [(k, v) for k, v in (info or []) if v]  # read-only lines under the fields
         self.idx = 0
         self.error = ""
+        self.buttons = [(action, "\n"), ("Cancel", "\x1b")]
 
     def values(self) -> dict:
         return {f.key: f.value for f in self.fields}
@@ -396,6 +420,7 @@ class Form:
         scr.touchwin()
         scr.noutrefresh()
         win = curses.newwin(hh, w, y0, x0)
+        Mouse.popup(H, W, win)
         win.bkgd(" ", cp(Colors.BAR))
         win.erase()
         put(win, 0, 0, "╭" + "─" * (w - 2) + "╮", cp(Colors.BAR))
@@ -439,7 +464,7 @@ class Form:
             put(win, help_y - 1, 2, self.error[: w - 4], cp(Colors.HIGH_BAR) | curses.A_BOLD)
         help_text = self.help or active_f and active_f.help or "Enter save · Esc cancel · ↑↓ move · ←→ change · Space toggle"
         put(win, help_y, 2, help_text[: w - 4], cp(Colors.BAR) | curses.A_DIM)
-        save_cancel(win, hh, w, self.action)
+        put_buttons(win, hh, w, self.buttons)
         win.noutrefresh()
         if cursor_pos and cursor_pos[0] < y0 + hh - 1:
             try:
@@ -454,8 +479,27 @@ class Form:
                 pass
         curses.doupdate()
 
-    def run(self, scr, validate) -> dict | None:
+    def problem(self, check) -> ValueError | None:
+        """What's wrong with what's typed, if `check` finds something."""
+        try:
+            check(self.values())
+        except ValueError as e:
+            return e
+        return None
+
+    def fix(self, e: ValueError) -> None:
+        """Back to the form, in the field that the error is about."""
+        self.error = str(e)
+        f = next((f for f in self.shown() if f.key == getattr(e, "field", None)), None)
+        if f:
+            self.go_to(f)
+
+    def run(self, scr, validate, check=None) -> dict | None:
+        """What `validate` makes of the values, or None if it was cancelled. A ValueError from it shows in the form.
+        `check` finds what's wrong without saving anything: needed if `validate` saves."""
+        start = self.values()
         while True:
+            leaving = False
             self.draw(scr)
             try:
                 ch = scr.get_wch()
@@ -467,6 +511,17 @@ class Form:
                 ch = Mouse.read()[1]
                 if ch is None:
                     continue
+            if ch == Mouse.OUTSIDE:  # as Esc, but what was changed isn't lost without asking
+                ch = "\x1b"
+                if self.values() != start:
+                    e = self.problem(check or validate)
+                    answer = Leaving(self, self.action, e).ask(scr)
+                    if answer == Leaving.STAY:
+                        if e:
+                            self.fix(e)
+                        continue
+                    leaving = answer == Leaving.SAVE
+                    ch = "\n" if leaving else "\x1b"
             if ch == curses.KEY_RESIZE:
                 Pictures.resized(scr)
             if ch == curses.KEY_RESIZE or self.too_small and ch != "\x1b":
@@ -481,6 +536,10 @@ class Form:
                     result = validate(self.values())
                 except ValueError as e:
                     self.error = str(e)
+                    if leaving and not isinstance(e, Again):
+                        if Leaving(self, self.action, e).ask(scr) == Leaving.DISCARD:
+                            return None
+                        self.fix(e)
                     continue
                 show_cursor(0)
                 return result
@@ -544,6 +603,105 @@ class Form:
                     f.value = sorted(set(f.value) ^ {int(ch) - 1})
 
 
+class Again(ValueError):
+    """It didn't go ahead, but doing the same again will: the form shows the message, and that's all."""
+
+
+def about(key: str, read, *args, **kw):
+    """read(...), and if it refuses what was typed, the error says which field that was in."""
+    try:
+        return read(*args, **kw)
+    except ValueError as e:
+        e.field = key
+        raise
+
+
+def wrong(key: str, text: str) -> ValueError:
+    e = ValueError(text)
+    e.field = key
+    return e
+
+
+class Leaving:
+    """After a click beside a pop-up with changes in it: a small question over it (`under`), with buttons to click, or
+    to pick with the arrow keys and Enter. What can't be saved (`error` says why) can be kept working on instead."""
+    SAVE, DISCARD, STAY = "save", "discard", None
+
+    def __init__(self, under, action: str = "Save", error: object = None):
+        self.under, self.text = under, str(error or "")
+        self.title = "Can't save this yet" if error else "Save your changes?" if action == "Save" else "Go on with this?"
+        self.buttons = [("Keep editing", self.STAY) if error else (action, self.SAVE), ("Discard", self.DISCARD)]
+        self.idx = 0
+
+    def draw(self, scr) -> None:
+        self.under.draw(scr)
+        H, W = scr.getmaxyx()
+        Mouse.clear()
+        labels = [f"  {name}  " for name, _ in self.buttons]
+        row = sum(map(len, labels)) + 2
+        w = max(1, min(W, max(len(self.title) + 8, row + 8, min(52, vlen(self.text) + 6))))
+        text = textwrap.wrap(self.text, max(1, w - 6))
+        beside = row + 2 <= w  # or one under the other
+        lines: list = [""] + ([*text, ""] if text else []) + ([[0, 1]] if beside else [[0], [1]]) + [""]
+        while len(lines) + 2 > H and "" in lines:  # a short window: the blank lines go, then the text
+            lines.remove("")
+        while len(lines) + 2 > H and isinstance(lines[0], str):
+            lines.pop(0)
+        h = max(1, min(H, len(lines) + 2))
+        win = curses.newwin(h, w, (H - h) // 2, (W - w) // 2)
+        Mouse.popup(H, W, win)
+        top, left = win.getbegyx()
+        win.bkgd(" ", cp(Colors.BAR))
+        win.erase()
+        put(win, 0, 0, "╭" + "─" * (w - 2) + "╮", cp(Colors.BAR))
+        for y in range(1, h - 1):
+            put(win, y, 0, "│", cp(Colors.BAR))
+            put(win, y, w - 1, "│", cp(Colors.BAR))
+        with contextlib.suppress(curses.error):  # (the bottom-right cell, as in Form.draw)
+            win.addstr(h - 1, 0, "╰" + "─" * (w - 2) + "╯", cp(Colors.BAR))
+        put(win, 0, 2, fit(f" {self.title} ", max(0, w - 4)), cp(Colors.ACCENT_BAR) | curses.A_BOLD)
+        for y, ln in enumerate(lines[:max(0, h - 2)], 1):
+            if isinstance(ln, str):
+                put(win, y, 3, ln, cp(Colors.HIGH_BAR))
+                continue
+            x = max(1, (w - sum(len(labels[i]) for i in ln) - 2 * (len(ln) - 1)) // 2)
+            for i in ln:
+                put(win, y, x, clip(labels[i], max(0, w - x - 1)), cp(Colors.ACCENT) | curses.A_REVERSE | curses.A_BOLD if i == self.idx
+                    else 0 if Colors.mono else cp(Colors.SEL))
+                Mouse.on(top + y, left + x, len(labels[i]), lambda dx, double, i=i: self.press(i))
+                x += len(labels[i]) + 2
+        win.noutrefresh()
+        show_cursor(0)
+        curses.doupdate()
+
+    def press(self, i: int) -> str:
+        self.idx = i
+        return "\n"
+
+    def ask(self, scr) -> str | None:
+        """SAVE, DISCARD, or STAY: Esc and a click beside the question go back to the form too."""
+        while True:
+            self.draw(scr)
+            try:
+                ch = scr.get_wch()
+            except curses.error:
+                continue  # the input timeout: no key yet
+            if ch == curses.KEY_MOUSE:
+                ch = Mouse.read()[1]
+            if ch == curses.KEY_RESIZE:
+                Pictures.resized(scr)
+            elif ch in ("\x1b", Mouse.OUTSIDE):
+                return self.STAY
+            elif ch in ("\n", "\r", " ", curses.KEY_ENTER):
+                return self.buttons[self.idx][1]
+            elif ch in (curses.KEY_LEFT, curses.KEY_UP):
+                self.idx = 0
+            elif ch in (curses.KEY_RIGHT, curses.KEY_DOWN):
+                self.idx = 1
+            elif ch in ("\t", curses.KEY_BTAB):
+                self.idx = 1 - self.idx
+
+
 PRI_OPTS = [(1, "High"), (2, "Medium"), (3, "Low")]
 REPEAT_OPTS = [(r, REPEAT_LABELS[r]) for r in REPEATS]
 
@@ -578,10 +736,10 @@ def validate_task(v: dict, task: Task | None = None, shown: str = "", order: str
     """`task`/`shown` when editing: a date field left as shown keeps the task's date, even a passed one."""
     title = clean_title(v["title"])
     if not title:
-        raise ValueError("Give the task a name")
-    tm = parse_time(v["time"])
-    day = plan_date(v["date"], current=task.date, shown=shown, order=order) if task else \
-        plan_date(v["date"], order=order)
+        raise wrong("title", "Give the task a name")
+    tm = about("time", parse_time, v["time"])
+    day = about("date", plan_date, v["date"], current=task.date, shown=shown, order=order) if task else \
+        about("date", plan_date, v["date"], order=order)
     return dict(title=title, priority=PRI_OPTS[v["priority"]][0], time=tm,
                 date=day, remind=bool(v["remind"] and tm))
 
@@ -606,22 +764,22 @@ def validate_routine(v: dict, routine: Routine | None = None, order: str = "dmy"
     """`routine` when editing: its one-date date left as it was is kept, even if that day has passed."""
     title = clean_title(v["title"])
     if not title:
-        raise ValueError("Give the routine a name")
+        raise wrong("title", "Give the routine a name")
     repeat = REPEATS[v["repeat"]]
     out = dict(title=title, repeat=repeat, priority=PRI_OPTS[v["priority"]][0],
-               time=parse_time(v["time"]), remind=bool(v["remind"]), active=bool(v["active"]),
+               time=about("time", parse_time, v["time"]), remind=bool(v["remind"]), active=bool(v["active"]),
                days=list(v["days"]) if repeat == "days" else [], date=None)
     if repeat == "days" and not out["days"]:
-        raise ValueError("Pick at least one day (Space toggles)")
+        raise wrong("days", "Pick at least one day (Space toggles)")
     if repeat == "once":
         if not v["date"].strip():
-            raise ValueError("Pick a date for a one-date routine")
-        out["date"] = plan_date(v["date"], current=routine.date, shown=routine.date or "", order=order) \
-            if routine else plan_date(v["date"], order=order)
+            raise wrong("date", "Pick a date for a one-date routine")
+        out["date"] = about("date", plan_date, v["date"], current=routine.date, shown=routine.date or "", order=order) \
+            if routine else about("date", plan_date, v["date"], order=order)
     if repeat == "once" and out["active"] and out["date"] < date.today().isoformat():
-        raise ValueError("That date has passed: pick a new one, or turn Active off")
+        raise wrong("date", "That date has passed: pick a new one, or turn Active off")
     if out["remind"] and not out["time"]:
-        raise ValueError("Reminders need a time (or turn Reminder off)")
+        raise wrong("time", "Reminders need a time (or turn Reminder off)")
     return out
 
 
@@ -658,7 +816,7 @@ def _typed_date(v: dict, key: str, item: Goal | None, order: str) -> str | None:
     if not v[key].strip():
         return None
     now = getattr(item, key) if item else None
-    return plan_date(v[key], current=now, shown=edit_date(now) if now else None, order=order)
+    return about(key, plan_date, v[key], current=now, shown=edit_date(now) if now else None, order=order)
 
 
 def goal_form(g: Goal | None, order: str = "dmy") -> Form:
@@ -670,6 +828,8 @@ def goal_form(g: Goal | None, order: str = "dmy") -> Form:
 
 
 def validate_goal(v: dict, g: Goal | None = None, order: str = "dmy") -> dict:
+    if not clean_title(v["title"]):
+        raise wrong("title", "Give the goal a name")
     return dict(title=v["title"], deadline=_typed_date(v, "deadline", g, order), start=_typed_date(v, "start", g, order))
 
 
@@ -700,10 +860,12 @@ def step_form(s: Goal | None, under: str, heading: bool = False, order: str = "d
 
 
 def validate_step(v: dict, s: Goal | None = None, order: str = "dmy") -> dict:
+    if not clean_title(v["title"]):
+        raise wrong("title", "Give the step a name")
     out = dict(title=v["title"], start=_typed_date(v, "start", s, order), deadline=_typed_date(v, "deadline", s, order))
     if "repeat" not in v:
         return out
-    repeat, tm = STEP_REPEAT_OPTS[v["repeat"]][0], parse_time(v["time"])
+    repeat, tm = STEP_REPEAT_OPTS[v["repeat"]][0], about("time", parse_time, v["time"])
     times = v["times"].strip()
     return {**out, "repeat": repeat, "days": list(v["days"]) if repeat == "days" else [],
             "times": (int(times) if times.isascii() and times.isdigit() else 0) if repeat else None,
@@ -741,7 +903,6 @@ class Sheet:
         H, W = scr.getmaxyx()
         Pictures.covered()
         Mouse.clear()
-        Mouse.on(0, 0, W, lambda dx, double: "\x1b", H)  # a click closes it
         widths = [self.width(c) for c in SHORTCUTS]
         spare = W - 2 * self.EDGE - sum(widths) - self.GAP
         if spare >= 0:  # side by side
@@ -758,6 +919,7 @@ class Sheet:
         self.top = max(0, min(self.top, n - rows))
         self.page = max(1, rows - 1)
         win = curses.newwin(h, w, (H - h) // 2, (W - w) // 2)
+        Mouse.popup(H, W, win)
         win.bkgd(" ", cp(Colors.BAR))
         win.erase()
         put(win, 0, 0, "╭" + "─" * (w - 2) + "╮", cp(Colors.BAR))
@@ -780,6 +942,7 @@ class Sheet:
         more = self.top + rows < n
         hint = "↑↓ scroll · ? close" if more or self.top else "? or Esc to close"
         put(win, h - 2, 3, fit(hint, w - 6), cp(Colors.BAR) | curses.A_DIM)
+        Mouse.key((H - h) // 2 + h - 2, (W - w) // 2 + 3, fit(hint, w - 6), "\x1b")
         if self.top:
             put(win, pad, w - 3, "▲", cp(Colors.BAR))
         if more:
@@ -801,7 +964,7 @@ class Sheet:
             if ch == curses.KEY_RESIZE:
                 Pictures.resized(scr)
                 redraw()
-            elif ch in self.OPEN or ch in ("\x1b", "q", "Q", " ", "\n", "\r", curses.KEY_ENTER):
+            elif ch in self.OPEN or ch in (Mouse.OUTSIDE, "\x1b", "q", "Q", " ", "\n", "\r", curses.KEY_ENTER):
                 return
             elif ch in (curses.KEY_DOWN, "j"):
                 self.top += 1  # draw() keeps it in range
@@ -863,6 +1026,7 @@ class DoneBack:
         scr.touchwin()
         scr.noutrefresh()
         win = curses.newwin(h, w, (H - h) // 2, (W - w) // 2)
+        Mouse.popup(H, W, win)
         win.bkgd(" ", cp(Colors.BAR))
         win.erase()
         put(win, 0, 0, "╭" + "─" * (w - 2) + "╮", cp(Colors.BAR))
@@ -915,7 +1079,7 @@ class DoneBack:
                 else:
                     put(win, y, 2, fit("←→ day · ↑↓ week · or type a date · Enter · Esc", room), cp(Colors.BAR) | curses.A_DIM)
             y += 1
-        save_cancel(win, h, w)
+        put_buttons(win, h, w, [("Save", "\n"), ("Cancel", "\x1b")])
         win.noutrefresh()
         try:
             show_cursor(1 if cursor else 0)
@@ -928,6 +1092,7 @@ class DoneBack:
 
     def run(self, scr, redraw) -> date | None:
         """The day, or None if it was cancelled."""
+        start = self.day
         try:
             while True:
                 self.draw(scr)
@@ -943,6 +1108,18 @@ class DoneBack:
                     Pictures.resized(scr)
                     redraw()
                     continue
+                if ch == Mouse.OUTSIDE:  # as in Form.run
+                    ch, e = "\x1b", None
+                    if self.day != start or self.text:
+                        try:
+                            self.text and self.store.check_done_on(self.task, self.text, self.today)
+                        except ValueError as err:
+                            e = err
+                        answer = Leaving(self, error=e).ask(scr)
+                        if answer == Leaving.STAY:
+                            self.error = str(e or "")
+                            continue
+                        ch = "\n" if answer == Leaving.SAVE else "\x1b"
                 if ch == "\x1b":
                     return None
                 self.error, error = "", self.error

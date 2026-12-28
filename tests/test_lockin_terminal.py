@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 import lockin
+import lockin_board
 import lockin_timer
 from lockin_core import Store
 from lockin_pictures import grid, supported
@@ -122,6 +123,24 @@ def pixels(sixel: str) -> list[list[str | None]]:
                             out[band * 6 + bit][x] = colours[n]
                     x += 1
     return out
+
+
+class Gear(unittest.TestCase):
+    """What opens Settings: a Nerd Font's gear, or the word where there might be none."""
+
+    def icon(self, fonts="", **env):
+        said = mock.Mock(stdout=fonts) if isinstance(fonts, str) else None
+        with mock.patch("lockin_board.subprocess.run", side_effect=None if said else fonts, return_value=said):
+            return lockin_board.gear_icon({"TERM": "foot", **env})
+
+    def test_which(self):
+        self.assertEqual(self.icon("JetBrainsMono Nerd Font,JetBrainsMono NF\n"), "\uf013")
+        self.assertEqual(self.icon("Some CJK Font\n"), "Settings")
+        self.assertEqual(self.icon(""), "Settings")
+        self.assertEqual(self.icon(FileNotFoundError("fc-list")), "Settings")
+        self.assertEqual(self.icon(subprocess.TimeoutExpired("fc-list", 1)), "Settings")
+        self.assertEqual(self.icon("A Nerd Font", TERM="linux"), "Settings")
+        self.assertEqual(self.icon("A Nerd Font", SSH_CONNECTION="1.2.3.4 5 6.7.8.9 22"), "Settings")
 
 
 class Squares(unittest.TestCase):

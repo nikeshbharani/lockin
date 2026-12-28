@@ -175,7 +175,7 @@ whenever it isn't this year's, so a date read differently than you meant stands 
 undo and redo; a task can't be ticked before its day. `l` or `Esc` goes back. `lockin upcoming` prints the
 same in the shell.
 
-**Settings** (`,`, or click the `⚙` at the top right): `↑↓` move, `←→` or `Space` change, `,` or `Esc` goes back.
+**Settings** (`,`, or click the gear at the top right, which is the word `Settings` without a Nerd Font): `↑↓` move, `←→` or `Space` change, `,` or `Esc` goes back.
 - **Theme:** dark, or light for a terminal with a light background.
 - **Typed dates:** day, month or year first, or your region's way.
 - **Reminders** and the **mouse**, on or off.
@@ -186,8 +186,9 @@ tick, and a day you haven't finished anything on yet doesn't break it until it's
 
 **Mouse:** click a row to pick it and its box to tick it (a routine's dot pauses it); double-click to open or edit. Tabs,
 `Sort`, the **Long overdue** line, Insights' filters and squares, and the hints at the bottom can all be clicked, and so
-can everything in a form. The wheel or trackpad scrolls and stops at the ends. A click outside a form does nothing, so
-what you typed is safe.
+can everything in a form. The wheel or trackpad scrolls and stops at the ends. A click outside a form or
+the shortcuts list closes it; if you've changed something in the form, it asks whether to save that first (or says what's
+wrong with it, and **Keep editing** takes you to that field). `←→` and `Enter` work there too.
 
 To select text, hold `Shift` while you drag (`Option` in iTerm2). Turning the mouse off in Settings (or `lockin mouse off`) leaves the mouse to the terminal
 instead: dragging selects as usual, and LockIN takes scrolling from the `↑↓` presses the terminal sends for it. In
