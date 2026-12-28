@@ -175,6 +175,12 @@ whenever it isn't this year's, so a date read differently than you meant stands 
 undo and redo; a task can't be ticked before its day. `l` or `Esc` goes back. `lockin upcoming` prints the
 same in the shell.
 
+**Settings** (`,`, or click the `⚙` at the top right): `↑↓` move, `←→` or `Space` change, `,` or `Esc` goes back.
+- **Theme:** dark, or light for a terminal with a light background.
+- **Typed dates:** day, month or year first, or your region's way.
+- **Reminders** and the **mouse**, on or off.
+- **Save a copy** and **Load a copy**: see [Your data](#your-data).
+
 The top bar shows your **streak**: days in a row with at least one task finished. It goes up with the day's first
 tick, and a day you haven't finished anything on yet doesn't break it until it's over. Very narrow terminals leave it out.
 
@@ -183,7 +189,7 @@ tick, and a day you haven't finished anything on yet doesn't break it until it's
 can everything in a form. The wheel or trackpad scrolls and stops at the ends. A click outside a form does nothing, so
 what you typed is safe.
 
-To select text, hold `Shift` while you drag (`Option` in iTerm2). `lockin mouse off` leaves the mouse to the terminal
+To select text, hold `Shift` while you drag (`Option` in iTerm2). Turning the mouse off in Settings (or `lockin mouse off`) leaves the mouse to the terminal
 instead: dragging selects as usual, and LockIN takes scrolling from the `↑↓` presses the terminal sends for it. In
 tmux, clicks need `set -g mouse on` in `tmux.conf`.
 
@@ -203,7 +209,7 @@ Editing an overdue task keeps its date unless you change it.
 or the UK) or month first (`12/5` is 5 Dec, as in the US). Year-first regions (Japan, China, Korea) type
 `2026/12/5`, or `12/5` without the year. With no region set, it's day first. `2026-12-05` and words like
 `tomorrow` work everywhere, and dates are always shown with the month's name ("Tue 15 Dec"), so they can't be
-misread. Many Linux installs default to US English (`en_US`): if that's not how you write dates, run
+misread. Many Linux installs default to US English (`en_US`): if that's not how you write dates, change it in Settings or run
 `lockin date-order dmy` (or `mdy`, `ymd`; `auto` follows the region again). `lockin date-order` shows the
 current one.
 
@@ -223,6 +229,8 @@ lockin goals                                          # how far each goal is, an
 lockin export > history.json                          # everything in the database as JSON (--csv FOLDER for CSV files)
 lockin history                                        # what you finished in the last 30 days
 lockin upcoming                                       # tasks scheduled for later days
+lockin save ~/lockin-copy.db                          # a copy of everything in one file
+lockin load ~/lockin-copy.db                          # replace everything with a saved copy (asks first; -y doesn't)
 lockin mouse off                                      # leave the mouse to the terminal; on: clicks work the board
 lockin date-order dmy                                 # read 5/12 as 5 Dec; mdy reads it as May 12; auto = region
 ```
@@ -232,8 +240,8 @@ lockin date-order dmy                                 # read 5/12 as 5 Dec; mdy 
 whether the board is open or not. Each reminder pops up once, at its set time; one missed while the
 laptop was asleep or off is skipped, not sent late.
 
-- Don't want them? `./install.sh --no-timer`, or turn them off later with `lockin remove-timer`.
-- Turn them back on with `lockin install-timer`. While they're off, the board's footer says so.
+- Don't want them? `./install.sh --no-timer`, or turn them off later in Settings or with `lockin remove-timer`.
+- Turn them back on in Settings or with `lockin install-timer`. While they're off, the board's footer says so.
 - No systemd (WSL, containers, some distros)? Install still works; it prints a cron line to use instead.
 
 **Waybar widget** (add to your waybar config):
@@ -283,7 +291,7 @@ Data: `~/.local/share/lockin/lockin.db` (set `LOCKIN_HOME` to use another folder
   widget stays; closing the widget then quits. (Settings can make the X switch to the widget instead,
   so reminders keep coming.)
 - **Settings** (gear): theme (**System** follows Windows light/dark; **Black** is pure black for OLED
-  screens), how typed dates are read, close-to-widget and **Start with Windows** (opens LockIN as the
+  screens), how typed dates are read, saving and loading a copy, close-to-widget and **Start with Windows** (opens LockIN as the
   widget when you log in; turn this on so reminders are never missed).
 - Reminders show a Windows notification plus a card in the corner with **Mark done**.
 - Only one LockIN runs: starting it again brings the open one to the front.
@@ -329,10 +337,17 @@ Everything is in `lockin.db`. Beside it:
 - `lockin.backup.db`: a copy made before each day's first change, replacing the last one. If `lockin.db` is ever
   damaged or missing, LockIN says so and asks before restoring it. The damaged file is kept.
 - `lockin-2026.db`: a copy of the record as that year ended.
+- `lockin.before-load-….db`: what was here before you loaded a copy. Load it to go back; delete it when you don't need it.
 
-**Another computer:** quit LockIN on both (on Linux also `lockin remove-timer`, then `lockin install-timer` after), then
-copy `lockin.db`. It replaces what's there; it doesn't merge. Don't keep it in a synced folder that two computers
-use at once. A database from a newer LockIN is refused, not changed: update LockIN there too.
+**Backups, and moving to another computer:** in Settings, **Save a copy** writes everything to one file. Take it to the other
+computer (Linux or Windows, either way) and **Load a copy** there. It shows what's in the file and what it will replace, and
+asks first. LockIN can stay open on both. (`lockin save` and `lockin load` do the same in the shell.)
+
+- Loading replaces what's there; it doesn't merge. Ticks made on both computers can't be put together.
+- The file isn't encrypted: anyone who has it can read your tasks.
+- Your settings come along. Reminders don't: they're switched on per computer.
+- A copy from a newer LockIN is refused, not changed: update LockIN there too.
+- Don't keep `lockin.db` itself in a synced folder that two computers use at once.
 
 ---
 
@@ -349,7 +364,7 @@ closing a day (done, missed, carried, paused), estimated days, the yearly backup
 `test_lockin_done_on` covers finishing a task on an earlier day, and undoing it. `test_lockin_goals` covers goals: which step
 is on Today, repeats, levels, pace, deadlines and older databases. `test_lockin_today` covers the long overdue
 tasks on Today. `test_lockin_insights` covers
-Insights: the shades, filters, streaks, rates, weekdays, the usual day and timing. `test_lockin_terminal` covers the `lockin` commands: reminders, Waybar and what they refuse.
+Insights: the shades, filters, streaks, rates, weekdays, the usual day and timing. `test_lockin_copy` covers saving and loading a copy. `test_lockin_terminal` covers the `lockin` commands: reminders, Waybar and what they refuse.
 
 ### End-to-end tests (terminal app)
 
@@ -364,9 +379,9 @@ python3 -m unittest tests.e2e_days                           # one file
 `e2e_board` covers adding, ticking, undo, "Done back then" and History. `e2e_forms` covers selecting text, long
 titles, Chinese and Japanese text and tiny windows. `e2e_days` covers midnight and days going by with the board open
 (LockIN is told a different date; see `tests/run_lockin.py`). `e2e_terminals` covers odd terminal types,
-`e2e_today` long overdue tasks, `e2e_goals` the Goals tab, `e2e_insights` the Insights tab, `e2e_mouse` clicks and the wheel, `e2e_scrolling` scrolling against key presses, `e2e_install` the installer and `e2e_random` random keys
+`e2e_today` long overdue tasks, `e2e_goals` the Goals tab, `e2e_insights` the Insights tab, `e2e_mouse` clicks and the wheel, `e2e_settings` Settings, saving and loading, `e2e_scrolling` scrolling against key presses, `e2e_install` the installer and `e2e_random` random keys
 (`LOCKIN_E2E_SEED` replays a run).
 
-`e2e_windows_today` and `e2e_windows_goals` drive the real Windows app, its window never shown; the second has both apps
-open on the same data. They also run on Linux, with a Python that has Tk and a display (they're skipped otherwise). How it looks still needs a real
+`e2e_windows_today`, `e2e_windows_goals` and `e2e_windows_settings` drive the real Windows app, its window never shown;
+`e2e_windows_goals` has both apps open on the same data. They also run on Linux, with a Python that has Tk and a display (they're skipped otherwise). How it looks still needs a real
 Windows PC.

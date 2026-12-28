@@ -356,7 +356,7 @@ class Terminals(E2E):
         with self.subTest(seed=seed):
             for i in range(120):
                 if r.random() < 0.3:
-                    b.keys(r.choice(["1", "2", "3", "4", "h", "l", "a", "e", "Escape", "BSpace", "?", "x", "Enter"]), pause=0.03)
+                    b.keys(r.choice(["1", "2", "3", "4", "h", "l", "a", "e", "Escape", "BSpace", "?", "x", "Enter", ",", ",", "G"]), pause=0.03)
                 if r.random() < 0.04:
                     b.resize(*r.choice([(90, 24), (40, 12), (20, 8), (120, 40)]))
                 h = len(b.lines())

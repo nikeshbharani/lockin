@@ -93,7 +93,8 @@ Rows are only ever added.
 | goal | `created`, `edited`, `deleted`, `restored` | A goal or one of its steps was added, changed, deleted or brought back. |
 | goal | `completed` / `reopened` | Its last step was done / it has something to do again (a step unticked or added). |
 | settings | `edited` | An app setting changed, for example the sort order. |
-| settings | `reminders_on` / `reminders_off` | The reminder timer was switched on or off (`lockin install-timer` / `remove-timer`). |
+| settings | `reminders_on` / `reminders_off` | The reminder timer was switched on or off (in Settings, or `lockin install-timer` / `remove-timer`). |
+| settings | `loaded` | A copy was loaded in place of what was here (entity ID `data`). It's the first event after the copy's own. |
 | app | `opened` / `closed` | The board (`tui`) or the Windows app (`desktop`) was opened or closed. |
 | app | `clock_back` | `entity_id` is `clock`. The date went back (`changes`: `from`, `to`, and `dropped_estimates`, guesses for days now in the future that were removed). |
 | app | `long_gap` | `entity_id` is `clock`. More than 92 days since LockIN last ran. Only the last 92 were estimated (`changes`: `from`, `to`, `estimated_from`). |
@@ -164,7 +165,7 @@ can have as many as you like.
 
 | Column | Example | What it's for |
 |---|---|---|
-| `key` | `sort` | The setting: `sort`, `routine_sort`, `date_order`, `mouse` (`false`: the terminal app leaves the mouse to the terminal), `kept` (stuck tasks taken off Insights' list with "Keep it", each with the day it comes back), `show_long_overdue`, and on Windows `theme`, `show_done`, `close_to_widget`, `widget_pos`. |
+| `key` | `sort` | The setting: `sort`, `routine_sort`, `date_order`, `mouse` (`false`: the terminal app leaves the mouse to the terminal), `terminal_theme` (`light`: its colours for a light background), `kept` (stuck tasks taken off Insights' list with "Keep it", each with the day it comes back), `show_long_overdue`, and on Windows `theme`, `show_done`, `close_to_widget`, `widget_pos`. |
 | `value` | `"time"` | Its value, as JSON. |
 
 ### `goals`

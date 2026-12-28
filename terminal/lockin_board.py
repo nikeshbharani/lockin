@@ -1,4 +1,5 @@
-"""LockIN's terminal screens, the board: Today, Routines, History and Upcoming, and the keys they take."""
+"""LockIN's terminal screens, the board: Today, Routines, History and Upcoming, and the keys they take. (Goals,
+Insights and Settings have files of their own.)"""
 from __future__ import annotations
 
 import curses
@@ -19,6 +20,7 @@ from lockin_goals_tab import GoalsTab
 from lockin_insights import Health, keep_for_now
 from lockin_insights_tab import InsightsTab
 from lockin_pictures import Pictures
+from lockin_settings import SettingsView
 from lockin_timer import reminders_running
 
 PRI_SHORT = {1: "!!!", 2: "!! ", 3: "!  "}
@@ -92,11 +94,12 @@ class App:
         self.sel = [0, 0, 0, 0]
         self.insights = InsightsTab(store)
         self.goals = GoalsTab(self)
+        self.settings = SettingsView(self)
         self.names: dict[str, str] = {}  # goal step id -> its goal's name, as of the last draw
         self.msg = ""
         self.confirm: tuple[str, callable] | None = None
         self.history = History(store)
-        self.view = "today"          # on the Today tab: "today", "history" (h) or "upcoming" (l), in the list area
+        self.view = "today"          # on the Today tab: "today", "history" (h), "upcoming" (l) or "settings" (,), in the list area
         self.streak_shown = False    # the top bar has the streak (it's left out when there's no room)
         self.back_tab = 0            # the tab History/Upcoming was opened from: closing it goes back there
         self.hist_sel = 0            # History: selected task
@@ -110,13 +113,17 @@ class App:
         self._reminders: bool | None = None
         self._reminders_checked = 0.0
 
-    def reminders_off_warning(self) -> bool:
-        """Reminders are switched off but something is set to remind: worth telling the user."""
+    def reminders(self, fresh: bool = False) -> bool | None:
+        """Whether they're on (None: can't tell), as of the last 30 seconds."""
         now = time.monotonic()
-        if not self._reminders_checked or now - self._reminders_checked >= 30:
+        if fresh or not self._reminders_checked or now - self._reminders_checked >= 30:
             self._reminders = reminders_running()
             self._reminders_checked = now
-        if self._reminders is not False:
+        return self._reminders
+
+    def reminders_off_warning(self) -> bool:
+        """Reminders are switched off but something is set to remind: worth telling the user."""
+        if self.reminders() is not False:
             return False
         today = date.today().isoformat()
         return (any(t.remind and t.time and not t.done and t.date >= today for t in self.store.tasks)
@@ -160,9 +167,15 @@ class App:
         # "2/11 done · 6-day streak" on the right. When narrow the date is shortened first, then the streak goes.
         full, short, tail = today.strftime("· %A %d %B"), today.strftime("· %a %d %b"), f" · {streak}-day streak"
         for day, end in ((full, tail), (short, tail), (full, ""), (short, ""), ("", "")):
-            at = W - 2 - len(prog + end)
+            at = W - 5 - len(prog + end)  # (then the ⚙)
             if 8 + len(day) + 2 <= at:
                 break
+        settings = self.view == "settings"
+        if at < 8:  # hardly any room: the count matters more
+            at += 3
+        else:
+            put(s, 0, W - 3, "⚙", cp(Colors.ACCENT_BAR if settings else Colors.BAR) | (curses.A_BOLD if settings else 0))
+            Mouse.on(0, W - 5, 5, lambda dx, double: ",")
         at, self.streak_shown = max(0, at), bool(end)
         put(s, 0, 8, day, cp(Colors.BAR))
         put(s, 0, at, prog, cp(Colors.OK_BAR) if planned and done == planned else cp(Colors.BAR))
@@ -186,6 +199,9 @@ class App:
         elif self.tab == 0 and self.view == "upcoming":
             info = fitting("Upcoming · scheduled for later", "Upcoming")
             put(s, 2, W - len(info) - 2, info, cp(Colors.ACCENT) | curses.A_BOLD)
+        elif settings:
+            info = fitting("Settings")
+            put(s, 2, W - len(info) - 2, info, cp(Colors.ACCENT) | curses.A_BOLD)
         elif self.tab == self.GOALS:
             info = fitting(self.goals.info())
             put(s, 2, W - len(info) - 2, info, cp(Colors.DIM))
@@ -207,6 +223,8 @@ class App:
             self.draw_history(top, bottom, W, today)
         elif self.tab == 0 and self.view == "upcoming":
             self.draw_upcoming(top, bottom, W, today)
+        elif settings:
+            self.settings.draw(s, top, bottom, W)
         elif self.tab == 0:
             self.draw_today(items, sel, top, bottom, W, today)
         elif self.tab == self.GOALS:
@@ -218,7 +236,9 @@ class App:
                            "No routines yet. Press  a  to add one (e.g. daily LeetCode at 7:00).", name="routines")
         put(s, H - 2, 1, "─" * (W - 2), cp(Colors.DIM))
         if self.reminders_off_warning():
-            put(s, H - 2, 3, " Reminders are off · run: lockin install-timer ", cp(Colors.MED) | curses.A_BOLD)
+            text = " Reminders are off · turn them on in Settings (,) "
+            put(s, H - 2, 3, text, cp(Colors.MED) | curses.A_BOLD)
+            Mouse.key(H - 2, 3, text, ",")
         if self.confirm:
             put(s, H - 1, 1, self.confirm[0] + "  (y/n)", cp(Colors.HIGH) | curses.A_BOLD)
             Mouse.clear()  # only the question can be clicked: y is yes, and anywhere else no
@@ -231,7 +251,8 @@ class App:
             if undo:
                 Mouse.key(H - 1, 1 + vlen(before), undo, "u")
         else:
-            hints = self.goals.hints(W - 2) if self.tab == self.GOALS else \
+            hints = self.settings.hints(W - 2) if settings else \
+                self.goals.hints(W - 2) if self.tab == self.GOALS else \
                 self.insights.hints(W - 2, today) if self.tab == self.INSIGHTS else \
                 self.key_hints(W - 2, items[sel] if items else None)
             put(s, H - 1, 1, hints, cp(Colors.DIM))
@@ -295,6 +316,8 @@ class App:
             self.hist_sel = by(self.hist_sel, len(self.history_tasks()))
         elif self.tab == 0 and self.view == "upcoming":
             self.up_sel = by(self.up_sel, len(self.upcoming_tasks()))
+        elif self.tab == 0 and self.view == "settings":
+            self.settings.wheel(turn)
         elif self.tab == self.GOALS:
             self.goals.wheel(turn)
         elif self.tab == self.INSIGHTS:
@@ -424,9 +447,18 @@ class App:
             self.hist_sel, self.hist_scroll = 0, 0
         elif view == "upcoming":
             self.up_sel, self.up_scroll = 0, 0
+        else:
+            self.settings.sel = self.settings.top = 0
+
+    def loaded(self) -> None:
+        """Another board has taken this one's place (a copy was loaded)."""
+        self.day = date.today()
+        self.history.clear()
+        self.sel, self.tops, self.shown, self.boxed = [0, 0, 0, 0], {}, None, None
+        self.goals, self.insights = GoalsTab(self), InsightsTab(self.store)
 
     def close_view(self) -> None:
-        """Leave History/Upcoming for the tab it was opened from."""
+        """Leave History, Upcoming or Settings for the tab it was opened from."""
         self.view, self.tab, self.back_tab = "today", self.back_tab, 0
 
     def upcoming_key(self, ch) -> None:
@@ -734,6 +766,8 @@ class App:
             return False
         if self.tab in (self.GOALS, self.INSIGHTS) and self.view == "today":
             return True  # (they see to it that the key is for the item that was picked)
+        if self.view == "settings":
+            return True
         late = self.store.board()[1]
         if self.tab == 0 and self.view == "today" and late and self.shown in {t.id for t in late.tasks}:
             self.store.set_setting("show_long_overdue", True)  # it's long overdue now: don't fold it away under the key
@@ -766,6 +800,8 @@ class App:
             return
         if self.tab == self.INSIGHTS and self.view == "today":
             return  # what was undone shows in its list (stuck tasks), or on Today and Routines for a look
+        if self.view == "settings":
+            self.view, self.back_tab = "today", 0
         # show what changed: go to its tab and select it if it's there
         self.tab = 1 if any(kind == "routines" for kind, *_ in change.items) else 0
         if self.tab == 1:
@@ -801,7 +837,10 @@ class App:
             return True
         if self.tab == 0 and self.view != "today" and \
                 ch not in self.TAB_KEYS and ch not in self.TAB_STEPS and ch not in ("u", "r"):
-            (self.history_key if self.view == "history" else self.upcoming_key)(ch)
+            if ch == "," and self.view != "settings":
+                self.open_view("settings")
+                return True
+            {"history": self.history_key, "upcoming": self.upcoming_key, "settings": self.settings.key}[self.view](ch)
             return True
         picked = None
         if self.tab == self.INSIGHTS and self.view == "today":
@@ -820,8 +859,8 @@ class App:
             self.view, self.back_tab = "today", 0
             if self.tab == self.INSIGHTS:
                 self.insights.opened(date.today())
-        elif ch in ("h", "l"):  # from every tab: History and Upcoming show on the Today tab
-            self.open_view("history" if ch == "h" else "upcoming")
+        elif ch in ("h", "l", ","):  # from every tab: History, Upcoming and Settings show on the Today tab
+            self.open_view({"h": "history", "l": "upcoming", ",": "settings"}[ch])
         elif ch in ("u", "r"):
             self.undo_redo(redo=ch == "r")
         elif self.tab == self.GOALS:
@@ -1079,6 +1118,7 @@ def run_tui(store: Store) -> None:
     store.log.notice = store.log.notice or note
 
     def main(scr):
+        Colors.light = store.settings.get("terminal_theme") == "light"
         Colors.init()
         scr.keypad(True)
         if store.settings.get("mouse") is not False:

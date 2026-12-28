@@ -102,7 +102,7 @@ class Board:
         self.err = home.dir / f"err-{Board.count}"
         setterm = f"export TERM={term};" if term is not None else "unset TERM;"
         run = command or f"{sys.executable} {LAUNCH}"
-        self.tmux("new-session", "-d", "-s", self.session, "-x", str(cols), "-y", str(rows),
+        self.tmux("new-session", "-d", "-s", self.session, "-c", str(home.dir), "-x", str(cols), "-y", str(rows),
                   f"{setterm} {run} 2>{self.err}; echo EXITED $?; sleep 600")
         self.socket_file = self.tmux("display", "-p", "#{socket_path}").strip()
         self.wait_for("LockIN")

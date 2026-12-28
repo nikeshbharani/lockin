@@ -32,6 +32,7 @@ class Colors:
 
     # A terminal without colours (vt100) gets these instead: the selected row in reverse, highlights in bold
     mono = False
+    light = False         # the terminal's background is light (Settings; 256 colours only)
     heat_colours = False  # 256 colours: every square is the same ■ and its colour is the shade
     MONO = {SEL: curses.A_REVERSE, OK_SEL: curses.A_REVERSE, HIGH: curses.A_BOLD, HIGH_BAR: curses.A_BOLD,
             ACCENT: curses.A_BOLD, ACCENT_BAR: curses.A_BOLD, DIM: curses.A_DIM}
@@ -48,6 +49,14 @@ class Colors:
         except curses.error:
             bg = curses.COLOR_BLACK
         many = curses.COLORS >= 256
+        if many and Colors.light:
+            pairs = {Colors.ACCENT: (97, bg), Colors.HIGH: (160, bg), Colors.MED: (130, bg), Colors.LOW: (31, bg),
+                     Colors.DIM: (242, bg), Colors.SEL: (235, 252), Colors.OK: (28, bg), Colors.BAR: (238, 254),
+                     Colors.ACCENT_BAR: (97, 254), Colors.OK_BAR: (28, 254), Colors.HIGH_BAR: (160, 254), Colors.OK_SEL: (28, 252)}
+            for pair, (colour, behind) in [*pairs.items(), *zip(Colors.HEAT, [(c, bg) for c in (254, 250, 157, 77, 34, 22)])]:
+                curses.init_pair(pair, colour, behind)
+            Colors.heat_colours = True
+            return
         curses.init_pair(Colors.ACCENT, 141 if many else curses.COLOR_MAGENTA, bg)
         curses.init_pair(Colors.HIGH, 203 if many else curses.COLOR_RED, bg)
         curses.init_pair(Colors.MED, 221 if many else curses.COLOR_YELLOW, bg)
@@ -147,6 +156,13 @@ class Mouse:
         except curses.error:
             pass  # a terminal without a mouse
 
+    @staticmethod
+    def stop() -> None:
+        try:
+            curses.mousemask(0)
+        except curses.error:
+            pass
+
     @classmethod
     def clear(cls) -> None:
         cls.spots = []
@@ -203,16 +219,16 @@ class Mouse:
             x += vlen(hint) + 2
 
 
-def save_cancel(win, h: int, w: int) -> None:
+def save_cancel(win, h: int, w: int, action: str = "Save") -> None:
     """A form's buttons, on its bottom edge."""
-    text = " Save · Cancel "
+    text = f" {action} · Cancel "
     if w < len(text) + 8:
         return
     x = w - len(text) - 2
     put(win, h - 1, x, text, cp(Colors.BAR))
     y0, x0 = win.getbegyx()
-    Mouse.key(y0 + h - 1, x0 + x, " Save ", "\n")
-    Mouse.key(y0 + h - 1, x0 + x + 7, " Cancel ", "\x1b")
+    Mouse.key(y0 + h - 1, x0 + x, f" {action} ", "\n")
+    Mouse.key(y0 + h - 1, x0 + x + len(action) + 3, " Cancel ", "\x1b")
 
 
 class Field:
@@ -267,7 +283,10 @@ class Form:
 
     WIDE = 56  # form width needed to put paired text fields side by side (terminal ≥ 60 columns)
 
-    def __init__(self, title: str, fields: list[Field], info: list[tuple[str, str]] | None = None):
+    def __init__(self, title: str, fields: list[Field], info: list[tuple[str, str]] | None = None,
+                 action: str = "Save", help: str = ""):
+        """`action`: what Enter does, on its button. Without fields it's a question. `help`: its last line."""
+        self.action, self.help = action, help
         self.title, self.fields = title, fields
         self.too_small = False
         self.info = [(k, v) for k, v in (info or []) if v]  # read-only lines under the fields
@@ -354,7 +373,7 @@ class Form:
         Pictures.covered()
         Mouse.clear()
         fields = self.shown()
-        self.idx = min(self.idx, len(fields) - 1)
+        self.idx = max(0, min(self.idx, len(fields) - 1))
         w = min(64, W - 4)
         self.too_small = w < self.MIN_W
         if self.too_small:
@@ -387,7 +406,7 @@ class Form:
         except curses.error:
             pass  # writing the bottom-right cell moves the cursor off-window; harmless
         put(win, 0, 2, f" {self.title} ", cp(Colors.ACCENT_BAR) | curses.A_BOLD)
-        active_f = fields[self.idx]
+        active_f = fields[self.idx] if fields else None
         cursor_pos = None
         y = 2
         for row in rows:
@@ -412,14 +431,14 @@ class Form:
             y += gap
         for label, value in self.info:
             put(win, y, 2, f"{label:<10}", cp(Colors.BAR) | curses.A_DIM)
-            put(win, y, 13, value, cp(Colors.BAR) | curses.A_DIM)
+            put(win, y, 13, fit(value, w - 15), cp(Colors.BAR) | (curses.A_DIM if fields else 0))
             y += gap
         help_y = hh - 2
         if self.error:
             put(win, help_y - 1, 2, self.error[: w - 4], cp(Colors.HIGH_BAR) | curses.A_BOLD)
-        help_text = active_f.help or "Enter save · Esc cancel · ↑↓ move · ←→ change · Space toggle"
+        help_text = self.help or active_f and active_f.help or "Enter save · Esc cancel · ↑↓ move · ←→ change · Space toggle"
         put(win, help_y, 2, help_text[: w - 4], cp(Colors.BAR) | curses.A_DIM)
-        save_cancel(win, hh, w)
+        save_cancel(win, hh, w, self.action)
         win.noutrefresh()
         if cursor_pos and cursor_pos[0] < y0 + hh - 1:
             try:
@@ -452,7 +471,7 @@ class Form:
             if ch == curses.KEY_RESIZE or self.too_small and ch != "\x1b":
                 continue  # (while it's too small to see, keys aren't typed blind)
             fields = self.shown()
-            f = fields[self.idx]
+            f = fields[self.idx] if fields else None
             if ch == "\x1b":
                 show_cursor(0)
                 return None
@@ -465,6 +484,8 @@ class Form:
                 show_cursor(0)
                 return result
             self.error = ""
+            if f is None:
+                continue
             if ch in (curses.KEY_DOWN, "\t"):
                 self.idx, f.mark = (self.idx + 1) % len(fields), None
             elif ch in (curses.KEY_UP, curses.KEY_BTAB):
@@ -618,7 +639,7 @@ SHORTCUTS = [
                    ("Home End", "first day · today"), ("f  F", "next · previous filter"),
                    ("t  w", "stuck: tomorrow · keep")])],
     [("Go to", [("Tab", "next tab (Shift: back)"), ("1 2 3 4", "straight to a tab"), ("h", "History"),
-                ("l", "Upcoming"), ("Esc", "back to the tab"), ("q", "quit")]),
+                ("l", "Upcoming"), (",", "Settings"), ("Esc", "back to the tab"), ("q", "quit")]),
      ("While typing in a form", [("↑ ↓  Tab", "other fields"), ("Shift+← →", "select text"), ("Ctrl+W", "delete a word"),
                                  ("Ctrl+U", "clear the field"), ("Enter", "save"), ("Esc", "cancel")]),
      ("Mouse", [("Click", "pick · a box ticks"), ("2 clicks", "open or edit"), ("Wheel", "scroll"),

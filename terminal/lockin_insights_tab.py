@@ -17,8 +17,9 @@ from lockin_insights import HEALTH_DAYS, WEEKS, Health, Insights, change_stamp, 
 LABEL_W = 5   # "Mon  " left of the squares
 CELL_W = 2    # a square and the gap after it
 # the shades in a picture: nothing due, none done, then GitHub's own greens
-SHADES = ("#2b2d31", "#50535a", "#0e4429", "#006d32", "#26a641", "#39d353")
-RING, RING_QUIET = "#af87ff", "#808080"  # round the day picked; quiet while the list has the arrow keys
+DARK = ("#2b2d31", "#50535a", "#0e4429", "#006d32", "#26a641", "#39d353")
+LIGHT = ("#ebedf0", "#c6cbd1", "#9be9a8", "#40c463", "#30a14e", "#216e39")  # for a light background
+RING, RING_LIGHT, RING_QUIET = "#af87ff", "#875faf", "#808080"  # round the day picked; quiet while the list has the arrow keys
 # Without 256 colours the shade is in the glyph: nothing due, none done, then a third, two thirds, most, all
 GLYPHS = ("·", "□", "░", "▒", "▓", "█")
 WEEKDAY_LABELS = {0: "Mon", 2: "Wed", 4: "Fri"}
@@ -355,11 +356,12 @@ class InsightsTab:
         cell = cell_size() if Pictures.on and Colors.heat_colours else None
         if cell:
             levels = [d.level for d in days[:(today - ins.start).days + 1]]
-            shades = [SHADES[0 if lv is None else lv + 1] for lv in levels]
+            colours = LIGHT if Colors.light else DARK
+            shades = [colours[0 if lv is None else lv + 1] for lv in levels]
             weeks = [shades[w * 7:w * 7 + 7] if w >= 0 else [] for w in range(first, last + 1)]
             week, wd = divmod((cursor - ins.start).days, 7)
             Pictures.want(y, x0 - 1, 7, shown * CELL_W + 2,
-                          grid(weeks, cell, (week - first, wd), RING if self.sel is None else RING_QUIET, margin=1))
+                          grid(weeks, cell, (week - first, wd), RING_QUIET if self.sel is not None else RING_LIGHT if Colors.light else RING, margin=1))
         for w in range(max(0, first), last + 1):
             for wd in range(7):
                 d = ins.start + timedelta(weeks=w, days=wd)
@@ -392,7 +394,7 @@ class InsightsTab:
         put(scr, y, lx, "Less", cp(Colors.DIM))
         x = lx + len("Less ")
         if cell:
-            Pictures.want(y, x, 1, 5 * CELL_W, grid([[c] for c in SHADES[1:]], cell))
+            Pictures.want(y, x, 1, 5 * CELL_W, grid([[c] for c in (LIGHT if Colors.light else DARK)[1:]], cell))
             x += 5 * CELL_W + 1
         for lv in () if cell else (0, 1, 2, 3, 4):
             put(scr, y, x, *heat_cell(lv))

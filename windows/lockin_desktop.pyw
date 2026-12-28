@@ -330,6 +330,18 @@ class App:
             self.flash(str(e))
         self.render()
 
+    def loaded(self):
+        """Another board has taken this one's place (a copy was loaded)."""
+        self.day = date.today()
+        self.undo.clear()
+        self.view = self.back = "today"
+        self.tabs.set("today")
+        self.sel, self.kb = {v: 0 for v, _ in VIEWS}, False
+        self.goal_in, self.goal_folded = None, set()
+        self.ins_key, self.ins_cursor, self.ins_right, self._ins = "all", None, None, None
+        self.scroll = self.target = 0.0
+        self.apply_theme()
+
     # ── messages ──
     def flash(self, text, undo=False):
         self.msg, self.msg_undo = text, undo

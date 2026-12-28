@@ -8,6 +8,8 @@
   lockin upcoming             print tasks scheduled for later days
   lockin mouse [on|off]                  off: LockIN leaves the mouse to the terminal (default: on)
   lockin date-order [auto|dmy|mdy|ymd]   how typed dates like 5/12 are read (default: your region)
+  lockin save [FILE]          save a copy of everything to one file (default: a dated one in this folder)
+  lockin load FILE            replace everything with a saved copy (asks first; -y doesn't)
   lockin history              print the last 30 days
   lockin routines             list routines
   lockin routine "Title" [--daily|--weekdays|--weekends|--days mon,wed|--on DATE] [-t 7:00] [-p high]
@@ -32,6 +34,7 @@ for p in (HERE, HERE.parent / "shared"):
         break
 
 from lockin_board import PRI_SHORT, day_count, day_label, history_summary, open_board  # noqa: E402
+from lockin_copy import Exists, here, load_copy, new_name, read_copy, save_copy, short, typed_path  # noqa: E402
 from lockin_core import Store  # noqa: E402
 from lockin_dates import ORDER_NAMES, date_example, detect_date_order, parse_time, plan_date, upcoming_heading  # noqa: E402
 from lockin_goals import pace_text, step_text  # noqa: E402
@@ -153,6 +156,40 @@ def waybar(store: Store) -> None:
     print(json.dumps({"text": text, "tooltip": tip, "class": "done" if not left else "pending"}))
 
 
+def ask(question: str) -> bool:
+    try:
+        return input(f"{question} (y/n) ").strip().lower() in ("y", "yes")
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return False
+
+
+def save(store: Store, file: str | None) -> None:
+    path = typed_path(file) if file else new_name(Path.cwd())
+    try:
+        done = save_copy(store, path)
+    except Exists as e:
+        if not sys.stdin.isatty():
+            raise
+        if not ask(f"{e}. Replace it?"):
+            sys.exit("Nothing was saved.")
+        done = save_copy(store, path, replace=True)
+    print(f"Saved to {short(done)}")
+
+
+def load(store: Store, file: str, yes: bool) -> None:
+    copy, now = read_copy(store, typed_path(file)), here(store)
+    if not yes:
+        print(f"Here now:  {now.what}, {f'last used {now.last}' if now.last else 'never used'}\n"
+              f"The copy:  {copy.what}, {f'last used {copy.last}' if copy.last else 'never used'}")
+        if not sys.stdin.isatty():
+            sys.exit("Nothing was changed. Add -y to load it without being asked.")
+        if not ask("Replace everything here with the copy?"):
+            sys.exit("Nothing was changed.")
+    kept = load_copy(store, copy.path)
+    print(f"Loaded {copy.what}" + (f"\nWhat was here is kept in {short(kept)}" if kept else ""))
+
+
 def parse_days(text: str) -> list[int]:
     """'mon,wed,fri' -> [0, 2, 4]. Longer names work too: 'Monday', 'tues', 'sundays'."""
     names = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
@@ -190,6 +227,11 @@ def main(argv=None) -> None:
     do.add_argument("order", nargs="?", choices=["auto", "dmy", "mdy", "ymd"])
     mo = sub.add_parser("mouse", help="whether the board takes clicks (on), or leaves the mouse to the terminal (off)")
     mo.add_argument("state", nargs="?", choices=["on", "off"])
+    sv = sub.add_parser("save", help="save a copy of everything to one file")
+    sv.add_argument("file", nargs="?", help="the file, or a folder for it (default: a dated file in this folder)")
+    ld = sub.add_parser("load", help="replace everything with a saved copy")
+    ld.add_argument("file")
+    ld.add_argument("-y", "--yes", action="store_true", help="don't ask first")
     sub.add_parser("routines", help="list routines")
     sub.add_parser("goals", help="list goals: how far each is, and its next step")
     r = sub.add_parser("routine", help="add a routine")
@@ -258,6 +300,10 @@ def run_command(args) -> None:
             print(f"{'Not done' if was_done else 'Done'}: {t.title}")
         elif args.cmd == "history":
             print_history(store)
+        elif args.cmd == "save":
+            save(store, args.file)
+        elif args.cmd == "load":
+            load(store, args.file, args.yes)
         elif args.cmd == "mouse":
             if args.state:
                 store.set_setting("mouse", False if args.state == "off" else None)

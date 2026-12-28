@@ -91,7 +91,7 @@ def install_timer() -> bool:
     (UNIT_DIR / "lockin-notify.timer").write_text(
         "[Unit]\nDescription=Check LockIN reminders every minute\n\n[Timer]\n"
         "OnCalendar=*:*:00\nPersistent=true\nAccuracySec=5s\n\n[Install]\nWantedBy=timers.target\n")
-    subprocess.run(["systemctl", "--user", "daemon-reload"], check=False)
+    subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True, check=False)
     r = subprocess.run(["systemctl", "--user", "enable", "--now", "lockin-notify.timer"],
                        capture_output=True, text=True, check=False)
     if r.returncode != 0:

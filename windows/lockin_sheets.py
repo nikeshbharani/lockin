@@ -5,7 +5,10 @@ from __future__ import annotations
 import os
 import tkinter as tk
 from datetime import date, timedelta
+from pathlib import Path
+from tkinter import filedialog
 
+from lockin_copy import here, load_copy, new_name, read_copy, save_copy
 from lockin_core import Task, clean_title
 from lockin_dates import DAY_NAMES, date_example, day_name, days_ago, effect_text, fmt_stamp, parse_time, plan_date
 from lockin_goals import STEP_REPEATS
@@ -589,10 +592,15 @@ class Settings(Sheet):
 
         self.section(body, "Data")
         self.label(body, str(app.store.path.parent), ui.f.small, p.muted, wraplength=px(self.WIDTH - 60)).pack(anchor="w")
+        row = tk.Frame(body, bg=p.surf)
+        row.pack(fill="x", pady=(px(8), 0))
+        for text, act in (("Save a copy…", self._save_copy), ("Load a copy…", self._load_copy)):
+            Btn(row, self.pal, text, act).pack(side="left", padx=(0, px(8)))
+        Btn(row, self.pal, "Open folder", self._open_folder, "ghost").pack(side="left")
+        self.data_hint = self.hint(body, "One file with everything: a backup, or to move to another computer.")
         bar = self.buttons(body)
         Btn(bar, self.pal, "Done", self.close, "primary").pack(side="right")
         Btn(bar, self.pal, "Shortcuts", lambda: Shortcuts(app), "ghost").pack(side="right", padx=(0, px(8)))
-        Btn(bar, self.pal, "Open folder", self._open_folder, "ghost").pack(side="right", padx=(0, px(8)))
         Btn(bar, self.pal, "Quit", app.quit, "danger").pack(side="left")
 
     def _order_text(self):
@@ -615,6 +623,57 @@ class Settings(Sheet):
     def _startup(self, on):
         if IS_WIN:
             set_startup(on)
+
+    FILES = [("LockIN copy", "*.db"), ("All files", "*.*")]
+
+    def _problem(self, text):
+        self.data_hint.config(text=text, fg=self.p.high)
+        self.layout()
+        self.scroll(self.over)
+
+    def _save_copy(self):
+        name = new_name(self._documents())
+        path = filedialog.asksaveasfilename(parent=self.app.root, title="Save a copy", initialdir=str(name.parent),
+                                            initialfile=name.name, defaultextension=".db", filetypes=self.FILES)
+        if not path:
+            return
+        try:
+            done = save_copy(self.app.store, Path(path), replace=True)  # (Windows has asked about replacing one)
+        except ValueError as e:
+            self._problem(str(e))
+            return
+        self.close()
+        self.app.flash(f"Saved a copy: {done.name}")
+
+    def _load_copy(self):
+        path = filedialog.askopenfilename(parent=self.app.root, title="Load a copy", initialdir=str(self._documents()),
+                                          filetypes=self.FILES)
+        if not path:
+            return
+        app = self.app
+        try:
+            copy, now = read_copy(app.store, Path(path)), here(app.store)
+        except ValueError as e:
+            self._problem(str(e))
+            return
+        used = lambda c: f"last used {c.last}" if c.last else "never used"
+        Confirm(app, "Replace everything here?",
+                f"Here now: {now.what}, {used(now)}\n\nThe copy: {copy.what}, {used(copy)}\n\n"
+                "What's here now is kept, so you can go back.", "Load", lambda: self._load(copy))
+
+    def _load(self, copy):
+        try:
+            kept = load_copy(self.app.store, copy.path)
+        except ValueError as e:  # (the file has changed or gone since)
+            self.app.flash(str(e))
+            return
+        self.app.loaded()
+        self.app.flash(f"Loaded {copy.what}" + (f". Before: {kept.name}" if kept else ""))
+
+    @staticmethod
+    def _documents():
+        docs = Path.home() / "Documents"
+        return docs if docs.is_dir() else Path.home()
 
     def _open_folder(self):
         try:
