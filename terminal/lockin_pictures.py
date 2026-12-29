@@ -44,12 +44,12 @@ def knows_pictures(reply: str) -> bool:
 
 
 def ask(seconds: float = 1.0) -> str:
-    """Asks the terminal for its name and what it can do: TERM is often xterm-256color whatever it really is (foot's
-    term= setting). Every terminal answers the second question, so this only waits as long as one that doesn't. Needs
-    curses to have started; keys that were typed meanwhile are kept."""
+    """Asks the terminal for its background colour, its name and what it can do: TERM is often xterm-256color whatever
+    it really is (foot's term= setting). Every terminal answers the last question, so this only waits as long as one
+    that doesn't. Needs curses to have started; keys that were typed meanwhile are kept."""
     try:
         fd = sys.__stdin__.fileno()
-        os.write(sys.__stdout__.fileno(), b"\x1b[>0q\x1b[c")
+        os.write(sys.__stdout__.fileno(), b"\x1b]11;?\x1b\\\x1b[>0q\x1b[c")
         got, end, done = b"", time.monotonic() + seconds, None
         while not done and (left := end - time.monotonic()) > 0:
             if select.select([fd], [], [], left)[0]:
@@ -61,11 +61,20 @@ def ask(seconds: float = 1.0) -> str:
     except (OSError, ValueError, AttributeError):
         return ""
     reply = got.decode(errors="replace")
-    typed = re.sub(r"\x1bP.*?\x1b\\|\x1b\[\?[\d;]*c", "", reply, flags=re.S)
+    typed = re.sub(r"\x1bP.*?\x1b\\|\x1b\[\?[\d;]*c|\x1b\]11;[^\x07\x1b]*(?:\x07|\x1b\\)", "", reply, flags=re.S)
     if "\x1b" not in typed:
         for ch in reversed(typed):
             curses.unget_wch(ch)
     return reply
+
+
+def light_background(reply: str) -> bool | None:
+    """From a terminal's answer to ask(): whether its background is light. None if it didn't say."""
+    m = re.search(r"\x1b\]11;rgba?:([0-9a-fA-F]{1,4})/([0-9a-fA-F]{1,4})/([0-9a-fA-F]{1,4})", reply)
+    if not m:
+        return None
+    r, g, b = (int(x, 16) / (16 ** len(x) - 1) for x in m.groups())
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.5
 
 
 def cell_size() -> tuple[int, int] | None:
@@ -171,10 +180,10 @@ class Pictures:
     redraw = staticmethod(lambda: None)  # paints the board
 
     @classmethod
-    def begin(cls, redraw) -> None:
-        """Once, when the app opens."""
+    def begin(cls, redraw, reply: str | None = None) -> None:
+        """Once, when the app opens. `reply`: the terminal's answer to ask(), if it was asked already."""
         cls.said = not supported() and not os.environ.get("TMUX") and os.environ.get("TERM", "").startswith("xterm") \
-            and knows_pictures(ask())
+            and knows_pictures(ask() if reply is None else reply)
         cls.can = cls.on = supported() or cls.said
         cls.redraw = staticmethod(redraw)
         cls.wanted, cls.shown, cls.stale, cls.moved = [], [], False, False

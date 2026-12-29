@@ -19,7 +19,7 @@ from lockin_goals import done_text
 from lockin_goals_tab import GoalsTab
 from lockin_insights import Health, keep_for_now
 from lockin_insights_tab import InsightsTab
-from lockin_pictures import Pictures
+from lockin_pictures import Pictures, ask, light_background
 from lockin_settings import SettingsView
 from lockin_timer import reminders_running
 
@@ -162,7 +162,7 @@ class App:
         H, W = s.getmaxyx()
         today = date.today()
         put(s, 0, 0, " " * W, cp(Colors.BAR))
-        put(s, 0, 1, "LockIN", cp(Colors.ACCENT_BAR) | curses.A_BOLD)
+        put(s, 0, 1, "LockIN", cp(Colors.BRAND) | curses.A_BOLD)
         done, planned = self.store.progress(today)
         prog, streak = f"{done}/{planned} done", self.store.streak(today)
         # "2/11 done · 6-day streak" on the right. When narrow the date is shortened first, then the streak goes.
@@ -1141,13 +1141,15 @@ def run_tui(store: Store) -> None:
     store.log.notice = store.log.notice or note
 
     def main(scr):
-        Colors.light = store.settings.get("terminal_theme") == "light"
+        reply = ask()  # (once: its background colour, and whether it shows pictures)
+        Colors.seen_light = light_background(reply)
+        Colors.choose(store.settings)
         Colors.init()
         scr.keypad(True)
         if store.settings.get("mouse") is not False:
             Mouse.start()
         app = App(scr, store)
-        Pictures.begin(app.draw)
+        Pictures.begin(app.draw, reply)
         try:
             app.run()
         finally:

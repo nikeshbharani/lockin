@@ -18,7 +18,7 @@ import lockin
 import lockin_board
 import lockin_timer
 from lockin_core import Store
-from lockin_pictures import grid, knows_pictures, supported
+from lockin_pictures import grid, knows_pictures, light_background, supported
 from tests import close_databases
 
 
@@ -228,6 +228,16 @@ class Squares(unittest.TestCase):
 
 def runs(line) -> list[tuple[bool, int]]:
     return [(on, len(list(g))) for on, g in itertools.groupby(c is not None for c in line)]
+
+
+
+class Background(unittest.TestCase):
+    def test_light_or_dark_from_the_terminals_answer(self):
+        for reply, want in (("\x1b]11;rgb:1a1a/1b1b/2626\x1b\\", False),      # Tokyo Night
+                            ("\x1b]11;rgb:efef/f1f1/f5f5\x07", True),            # Catppuccin Latte
+                            ("\x1b]11;rgb:ff/ff/ff\x1b\\", True), ("\x1b]11;rgba:0000/0000/0000/ffff\x07", False),
+                            ("\x1b[?62;4c", None), ("", None), ("\x1b]11;nonsense\x07", None)):
+            self.assertEqual(light_background(reply), want, repr(reply))
 
 
 if __name__ == "__main__":

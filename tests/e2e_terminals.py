@@ -18,7 +18,7 @@ class TerminalTypes(E2E):
         b = self.open(term=term)
         raw = b.tmux("capture-pane", "-p", "-e", "-t", b.session)
         # the selected row: a grey background, or reverse video where there are no colours
-        self.assertTrue(any("First" in ln and ("48;5;237" in ln or "\x1b[7m" in ln or "\x1b[44m" in ln)
+        self.assertTrue(any("First" in ln and ("48;5;237" in ln or "\x1b[100m" in ln or "\x1b[7m" in ln or "\x1b[44m" in ln)
                             for ln in raw.splitlines()), raw)
         b.keys("a", pause=0.3)
         b.type("Added")

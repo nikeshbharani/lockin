@@ -48,8 +48,12 @@ class SettingsView:
         reminders = self.app.reminders()
         on_off = [(True, "On"), (False, "Off")]
         return [
-            Choice("Theme", [("dark", "Dark"), ("light", "Light")], "light" if Colors.light else "dark", self._theme,
-                   "Match your terminal's background."),
+            Choice("Colours", [("terminal", "Terminal"), ("lockin", "LockIN")],
+                   "terminal" if Colors.terminal else "lockin", self._colours,
+                   "Terminal: your terminal's theme around the tasks (Omarchy and others). LockIN: its own colours."),
+            Choice("Theme", [("auto", "Auto"), ("dark", "Dark"), ("light", "Light")],
+                   s.get("terminal_theme") if s.get("terminal_theme") in ("dark", "light") else "auto", self._theme,
+                   "For LockIN's own colours: a light or dark background. Auto asks your terminal."),
             Choice("Typed dates", [("auto", "Auto"), ("dmy", "Day first"), ("mdy", "Month first"), ("ymd", "Year first")],
                    s.get("date_order", "auto"), self.store.set_date_order,
                    f"25 December is typed {date_example(order)}, or {date_example(order, year=True)}. Auto follows your region."),
@@ -160,7 +164,11 @@ class SettingsView:
 
     # ---------- the choices ----------
     def _theme(self, value: str) -> None:
-        self.store.set_setting("terminal_theme", None if value == "dark" else value)
+        self.store.set_setting("terminal_theme", None if value == "auto" else value)
+        self.apply()
+
+    def _colours(self, value: str) -> None:
+        self.store.set_setting("colours", None if value == "terminal" else value)
         self.apply()
 
     def _mouse(self, on: bool) -> None:
@@ -186,7 +194,7 @@ class SettingsView:
 
     def apply(self) -> None:
         """Puts the settings that need it into effect: after a change here, or loading a copy."""
-        Colors.light = self.store.settings.get("terminal_theme") == "light"
+        Colors.choose(self.store.settings)
         Colors.init()
         Mouse.start() if self.store.settings.get("mouse") is not False else Mouse.stop()
         Pictures.covered()

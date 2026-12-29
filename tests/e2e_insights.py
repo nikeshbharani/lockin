@@ -155,6 +155,7 @@ class Insights(E2E):
         return m.groups()
 
     def test_the_picked_day_keeps_its_colour(self):
+        self.home.set_setting("colours", "lockin")             # LockIN's own colours: these exact numbers
         b = self.open(cols=120, rows=30)
         b.keys("4", "Up", pause=0.3)
         self.assertEqual(self.under_cursor(b), ("141", "77"))   # Wed, all done: bright green, in purple brackets

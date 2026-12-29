@@ -28,16 +28,36 @@ class Colors:
     HIGH_BAR = 11
     OK_SEL = 12      # green tick on the selected row
     HEAT = (13, 14, 15, 16, 17, 18)  # Insights' squares: nothing due, none done, then pale to bright green
+    BRAND = 19       # the name "LockIN" on the top bar: always LockIN's purple
 
     # A curses colour pair is stored in the attribute bits, so `cp(A) | cp(B)` silently becomes
     # some other (often undefined → black-on-black) pair. Every combination needs its own pair.
 
     # A terminal without colours (vt100) gets these instead: the selected row in reverse, highlights in bold
     mono = False
-    light = False         # the terminal's background is light (Settings; 256 colours only)
-    heat_colours = False  # 256 colours: every square is the same ■ and its colour is the shade
+    light = False           # the background is light: LockIN's own colours are the light set
+    seen_light = None       # what the terminal said about its background at the start (None: it didn't)
+    terminal = True         # around the tasks, use the terminal's own colours (its theme), not LockIN's
+    heat_colours = False    # 256 colours: every square is the same ■ and its colour is the shade
     MONO = {SEL: curses.A_REVERSE, OK_SEL: curses.A_REVERSE, HIGH: curses.A_BOLD, HIGH_BAR: curses.A_BOLD,
-            ACCENT: curses.A_BOLD, ACCENT_BAR: curses.A_BOLD, DIM: curses.A_DIM}
+            ACCENT: curses.A_BOLD, ACCENT_BAR: curses.A_BOLD, DIM: curses.A_DIM, BRAND: curses.A_BOLD}
+    extra: dict[int, int] = {}  # attributes a pair comes with (the terminal's own dimmed text)
+
+    # LockIN's own colours, in 256 colours: (text, behind) for a dark and a light background. -1 is the terminal's own.
+    # What carries meaning (priorities, ticks, the squares, the name) always comes from here.
+    OWN = {
+        False: {"accent": 141, "high": 203, "med": 221, "low": 117, "ok": 114, "dim": 244, "text": 250,
+                "sel": (7, 237), "bar": 235, "heat": (236, 239, 22, 28, 34, 77)},
+        True: {"accent": 97, "high": 160, "med": 130, "low": 31, "ok": 28, "dim": 242, "text": 238,
+               "sel": (235, 252), "bar": 254, "heat": (254, 250, 157, 77, 34, 22)},
+    }
+
+    @staticmethod
+    def choose(settings: dict) -> None:
+        """Which colours, from the settings: "colours" (terminal, or lockin) and "terminal_theme" (auto, dark, light)."""
+        Colors.terminal = settings.get("colours") != "lockin"
+        theme = settings.get("terminal_theme")
+        Colors.light = theme == "light" or theme not in ("dark", "light") and bool(Colors.seen_light)
 
     @staticmethod
     def init() -> None:
@@ -50,35 +70,40 @@ class Colors:
             bg = -1
         except curses.error:
             bg = curses.COLOR_BLACK
-        many = curses.COLORS >= 256
-        if many and Colors.light:
-            pairs = {Colors.ACCENT: (97, bg), Colors.HIGH: (160, bg), Colors.MED: (130, bg), Colors.LOW: (31, bg),
-                     Colors.DIM: (242, bg), Colors.SEL: (235, 252), Colors.OK: (28, bg), Colors.BAR: (238, 254),
-                     Colors.ACCENT_BAR: (97, 254), Colors.OK_BAR: (28, 254), Colors.HIGH_BAR: (160, 254), Colors.OK_SEL: (28, 252)}
-            for pair, (colour, behind) in [*pairs.items(), *zip(Colors.HEAT, [(c, bg) for c in (254, 250, 157, 77, 34, 22)])]:
-                curses.init_pair(pair, colour, behind)
+        Colors.extra = {}
+        if curses.COLORS < 256:  # 8 or 16 colours: the terminal's, and the shade of a square is in its glyph
+            pairs = {Colors.ACCENT: (curses.COLOR_MAGENTA, bg), Colors.HIGH: (curses.COLOR_RED, bg),
+                     Colors.MED: (curses.COLOR_YELLOW, bg), Colors.LOW: (curses.COLOR_CYAN, bg),
+                     Colors.DIM: (curses.COLOR_WHITE, bg), Colors.SEL: (curses.COLOR_WHITE, curses.COLOR_BLUE),
+                     Colors.OK: (curses.COLOR_GREEN, bg), Colors.BAR: (curses.COLOR_WHITE, curses.COLOR_BLACK),
+                     Colors.ACCENT_BAR: (curses.COLOR_MAGENTA, curses.COLOR_BLACK),
+                     Colors.OK_BAR: (curses.COLOR_GREEN, curses.COLOR_BLACK),
+                     Colors.HIGH_BAR: (curses.COLOR_RED, curses.COLOR_BLACK),
+                     Colors.OK_SEL: (curses.COLOR_GREEN, curses.COLOR_BLUE),
+                     Colors.BRAND: (curses.COLOR_MAGENTA, curses.COLOR_BLACK)}
+            heat = (curses.COLOR_WHITE, curses.COLOR_WHITE) + (curses.COLOR_GREEN,) * 4
+            Colors.heat_colours = False
+        else:
+            own = Colors.OWN[Colors.light]
+            if Colors.terminal:
+                # The surroundings are the terminal's: its background and text, its dimmed text, its blue for what's
+                # picked, and its "bright black" (Omarchy's muted) behind the selected row. No fill for the top bar.
+                text, accent, sel, bar = -1, curses.COLOR_BLUE, (-1, 8), bg
+                Colors.extra = {Colors.DIM: curses.A_DIM}
+                dim = -1
+            else:
+                text, accent, sel, bar, dim = own["text"], own["accent"], own["sel"], own["bar"], own["dim"]
+            pairs = {Colors.ACCENT: (accent, bg), Colors.HIGH: (own["high"], bg), Colors.MED: (own["med"], bg),
+                     Colors.LOW: (own["low"], bg), Colors.DIM: (dim, bg), Colors.SEL: sel, Colors.OK: (own["ok"], bg),
+                     Colors.BAR: (text, bar), Colors.ACCENT_BAR: (accent, bar), Colors.OK_BAR: (own["ok"], bar),
+                     Colors.HIGH_BAR: (own["high"], bar), Colors.OK_SEL: (own["ok"], sel[1]),
+                     Colors.BRAND: (own["accent"], bar)}
+            heat = own["heat"]
             Colors.heat_colours = True
-            return
-        curses.init_pair(Colors.ACCENT, 141 if many else curses.COLOR_MAGENTA, bg)
-        curses.init_pair(Colors.HIGH, 203 if many else curses.COLOR_RED, bg)
-        curses.init_pair(Colors.MED, 221 if many else curses.COLOR_YELLOW, bg)
-        curses.init_pair(Colors.LOW, 117 if many else curses.COLOR_CYAN, bg)
-        curses.init_pair(Colors.DIM, 244 if many else curses.COLOR_WHITE, bg)
-        curses.init_pair(Colors.SEL, curses.COLOR_WHITE, 237 if many else curses.COLOR_BLUE)
-        curses.init_pair(Colors.OK, 114 if many else curses.COLOR_GREEN, bg)
-        bar_bg = 235 if many else curses.COLOR_BLACK
-        sel_bg = 237 if many else curses.COLOR_BLUE
-        curses.init_pair(Colors.BAR, 250 if many else curses.COLOR_WHITE, bar_bg)
-        curses.init_pair(Colors.ACCENT_BAR, 141 if many else curses.COLOR_MAGENTA, bar_bg)
-        curses.init_pair(Colors.OK_BAR, 114 if many else curses.COLOR_GREEN, bar_bg)
-        curses.init_pair(Colors.HIGH_BAR, 203 if many else curses.COLOR_RED, bar_bg)
-        curses.init_pair(Colors.OK_SEL, 114 if many else curses.COLOR_GREEN, sel_bg)
-        # GitHub's greens on a dark background, as near as 256 colours get; with 8 colours the shade is in the glyph
-        heat = (236, 239, 22, 28, 34, 77) if many else \
-            (curses.COLOR_WHITE, curses.COLOR_WHITE) + (curses.COLOR_GREEN,) * 4
+        for pair, (colour, behind) in pairs.items():
+            curses.init_pair(pair, colour, behind)
         for pair, colour in zip(Colors.HEAT, heat):
             curses.init_pair(pair, colour, bg)
-        Colors.heat_colours = many
 
 
 def show_cursor(on) -> None:
@@ -90,7 +115,7 @@ def show_cursor(on) -> None:
 
 
 def cp(n: int) -> int:
-    return Colors.MONO.get(n, 0) if Colors.mono else curses.color_pair(n)
+    return Colors.MONO.get(n, 0) if Colors.mono else curses.color_pair(n) | Colors.extra.get(n, 0)
 
 
 def cwidth(ch: str) -> int:

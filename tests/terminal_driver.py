@@ -5,6 +5,7 @@ of its own, which the test types into and reads the screen of, as you would. Lin
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sqlite3
@@ -76,6 +77,13 @@ class Home:
             return db.execute(query, args).fetchall()
         finally:
             db.close()
+
+    def set_setting(self, key: str, value) -> None:
+        """A setting, as Settings would save it (for a board opened after this)."""
+        db = sqlite3.connect(self.data / "lockin.db")
+        with db:
+            db.execute("INSERT OR REPLACE INTO settings(key, value) VALUES(?, ?)", (key, json.dumps(value)))
+        db.close()
 
     def board(self) -> list[tuple[str, int]]:
         """(title, ticked) of every task, deleted ones left out."""
@@ -162,9 +170,10 @@ class Board:
         return [ln.replace(STRIKE, "") for ln in self.screen().splitlines()]
 
     def selected(self) -> str:
-        """The selected row's text (it's drawn on a grey background), or "" if none is."""
+        """The selected row's text, or "" if none is. It's drawn on the terminal's bright black (100m), or with LockIN's
+        own colours on a grey (48;5;237)."""
         for ln in self.tmux("capture-pane", "-p", "-e", "-t", self.session).splitlines():
-            if "48;5;237" in ln:
+            if "48;5;237" in ln or ln.startswith("\x1b[100m") or "\x1b[100m" in ln[:12]:
                 plain, skip = [], False
                 for ch in ln.replace(STRIKE, ""):
                     if ch == "\x1b":

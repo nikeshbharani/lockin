@@ -9,7 +9,8 @@ A simple daily checklist with routines. Open it and you see **today's tasks, in 
 - **Goals**: break something big into steps. One step at a time lands on Today, and you see how far you are and
   whether you're behind.
 - **Insights**: your year as a grid of green squares, one a day, and the numbers that say how it's going.
-- Dark theme everywhere. Desktop widget on Windows, waybar module on Linux.
+- The terminal app takes your terminal's theme (Omarchy's, or any other), keeping its own colours for what they mean.
+  Desktop widget on Windows, waybar module on Linux.
 
 | Version | Folder | Tech |
 |---|---|---|
@@ -177,7 +178,12 @@ undo and redo; a task can't be ticked before its day. `l` or `Esc` goes back. `l
 same in the shell.
 
 **Settings** (`,`, or click the gear at the top right, which is the word `Settings` without a Nerd Font): `↑↓` move, `←→` or `Space` change, `,` or `Esc` goes back.
-- **Theme:** dark, or light for a terminal with a light background.
+- **Colours:** **Terminal** (the default) takes your terminal's theme around the tasks: its background, text, highlight
+  colour and selected row. With Omarchy, LockIN changes along when you switch theme (Super + Ctrl + T), even while it's
+  open; any other way of theming the terminal works too. What carries meaning keeps LockIN's own colours: the Insights
+  greens, the ticks, the priority colours and the name. **LockIN** uses LockIN's own colours throughout.
+- **Theme:** **Auto** (the default) asks the terminal whether its background is light or dark, so LockIN's own colours
+  suit it; or set **Dark** or **Light** yourself.
 - **Typed dates:** day, month or year first, or your region's way.
 - **Reminders** and the **mouse**, on or off.
 - **Save a copy** and **Load a copy**: see [Your data](#your-data).

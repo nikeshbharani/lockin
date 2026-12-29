@@ -61,7 +61,7 @@ class Page(SettingsE2E):
             for close in (",", "Escape"):
                 b.keys(tab, ",", pause=0.2)
                 self.assertIn("Save a copy", b.screen())
-                self.assertIn("Theme", b.selected())
+                self.assertIn("Colours", b.selected())
                 b.keys(close, pause=0.25)
                 self.assertNotIn("Save a copy", b.screen())
                 self.assertIn(shows, b.screen())
@@ -82,7 +82,7 @@ class Page(SettingsE2E):
         b = self.open()
         b.keys(",", "Up", pause=0.2)
         self.assertIn("Load a copy", b.selected())               # round
-        b.keys("Down", "j", pause=0.2)
+        b.keys("Down", "j", "j", pause=0.2)
         self.assertIn("Typed dates", b.selected())
         self.assertEqual(self.on(b, "Typed dates"), "Auto")
         b.keys("Right", "Right", pause=0.2)
@@ -108,14 +108,22 @@ class Page(SettingsE2E):
         self.assertIn("Load a copy", b.selected())
         self.assertHealthy(b)
 
-    def test_theme(self):
+    def test_colours_and_theme(self):
         b = self.open()
-        b.keys(",", "Right", pause=0.3)
-        self.assertEqual(self.on(b, "Theme"), "Light")
-        self.assertEqual(self.settings()["terminal_theme"], "light")
 
         def raw():
             return b.tmux("capture-pane", "-p", "-e", "-t", b.session)
+        b.keys(",", pause=0.3)                                   # the terminal's colours, by default
+        self.assertEqual((self.on(b, "Colours"), self.on(b, "Theme")), ("Terminal", "Auto"))
+        self.assertIn("\x1b[100m", raw())                        # the selected row: the terminal's bright black
+        self.assertIn("38;5;141mLockIN", raw())                  # the name stays LockIN's purple
+        b.keys("Right", pause=0.3)                               # LockIN's own
+        self.assertEqual(self.settings()["colours"], "lockin")
+        self.assertIn("48;5;237", raw())
+        self.assertNotIn("\x1b[100m", raw())
+        b.keys("Down", "Right", "Right", pause=0.3)              # Theme: Auto, Dark, then Light
+        self.assertEqual(self.on(b, "Theme"), "Light")
+        self.assertEqual(self.settings()["terminal_theme"], "light")
         self.assertIn("48;5;252", raw())
         self.assertNotIn("48;5;237", raw())
         for keys in ("1", "2", "3", "4", "h", "l", ("1", "a"), ("Escape", "?")):
@@ -124,9 +132,15 @@ class Page(SettingsE2E):
         b.keys("Escape", "q", pause=0.3)
         b = self.open()                                          # and next time
         self.assertIn("48;5;252", raw())
-        b.keys(",", "Left", pause=0.3)
+        b.keys(",", "Down", "Left", pause=0.3)
+        self.assertEqual(self.settings()["terminal_theme"], "dark")
         self.assertIn("48;5;237", raw())
+        b.keys("Left", pause=0.3)                                # Auto: the terminal (tmux here) says dark
         self.assertNotIn("terminal_theme", self.settings())
+        self.assertIn("48;5;237", raw())
+        b.keys("Up", "Left", pause=0.3)                          # back to the terminal's colours
+        self.assertNotIn("colours", self.settings())
+        self.assertIn("\x1b[100m", raw())
         self.assertHealthy(b)
 
     def test_mouse_off_and_on(self):
@@ -154,7 +168,7 @@ class Page(SettingsE2E):
         self.assertIn("Reminders are off · turn them on in Settings (,)", b.screen())
         b.click("Reminders are off", 5)                          # the notice takes you there
         self.assertEqual(self.on(b, "Reminders"), "Off")
-        b.keys("j", "j", "Left", pause=0.4)
+        b.keys("j", "j", "j", "Left", pause=0.4)
         self.assertEqual(self.on(b, "Reminders"), "On")
         self.assertIn("Reminders are on", b.lines()[-1])
         self.assertNotIn("Reminders are off", b.screen())
@@ -172,7 +186,7 @@ class Page(SettingsE2E):
 
     def test_reminders_without_systemd(self):
         b = self.open()                                          # (its systemctl says no)
-        b.keys(",", "j", "j", pause=0.2)
+        b.keys(",", "j", "j", "j", pause=0.2)
         self.assertEqual(self.on(b, "Reminders"), "")
         self.assertIn("need systemd", b.screen())
         b.keys("Right", pause=0.3)
@@ -206,7 +220,7 @@ class Page(SettingsE2E):
         self.assertNotIn("Save a copy", b.screen())
         b.keys(",", pause=0.2)
         self.home.set_day(day_after(self.TODAY))
-        b.keys("j", "Right", pause=0.3)
+        b.keys("j", "j", "Right", pause=0.3)
         self.assertEqual(self.settings()["date_order"], "dmy")
         self.assertIn("Tuesday 22 December", b.screen())
         self.assertHealthy(b)
@@ -361,7 +375,7 @@ class TheMouse(SettingsE2E):
         self.assertEqual(self.on(b, "Typed dates"), "Month first")
         b.click("Theme")                                         # the label only picks the row
         self.assertIn("Theme", b.selected())
-        self.assertEqual(self.on(b, "Theme"), "Dark")
+        self.assertEqual(self.on(b, "Theme"), "Auto")
         b.click(" Light", 2)
         self.assertEqual(self.on(b, "Theme"), "Light")
         b.click(" Dark", 2)
@@ -370,7 +384,7 @@ class TheMouse(SettingsE2E):
         b.mouse(8, 30, 5, times=9)
         self.assertIn("Load a copy", b.selected())
         b.mouse(8, 30, 4, times=9)
-        self.assertIn("Theme", b.selected())
+        self.assertIn("Colours", b.selected())
         b.click("Save a copy")
         b.click(" Save ·", 2)
         self.assertIn("Saved to", b.screen())
@@ -414,6 +428,7 @@ class TheMouse(SettingsE2E):
         self.assertIn(" Save · Cancel ", b.screen())
 
     def test_narrow_only_the_choice_that_is_on(self):
+        self.home.set_setting("terminal_theme", "dark")          # (so "‹ Auto ›" is only Typed dates)
         b = self.open(cols=40, rows=16)
         b.click(GEAR)
         self.assertNotIn("Year first", b.screen())
