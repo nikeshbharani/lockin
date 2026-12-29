@@ -198,11 +198,15 @@ class Pictures:
 
     @classmethod
     def covered(cls) -> None:
-        """A pop-up is about to be drawn over the board. tmux drops a whole picture once anything touches it, and so
-        does a new size: then the board behind it has characters for squares, until the pop-up closes."""
-        if cls.on and cls.shown and (cls.moved or os.environ.get("TMUX")):
+        """A pop-up is about to be drawn over the board: until it closes, the board behind it has characters for
+        squares. The pictures go first: the pop-up's own drawing could move them (see show), tmux drops a whole picture
+        once anything touches it, and putting them back after each of its draws would paint over the pop-up."""
+        if cls.on and cls.shown:
             cls.on = False
-            cls.redraw()
+            cls.redraw()  # (which wipes them)
+        if cls.shown:
+            cls.write(cls._wipe())
+            cls.shown = []
         cls.stale = True
 
     @classmethod
@@ -217,10 +221,12 @@ class Pictures:
 
     @classmethod
     def show(cls, update) -> None:
-        """`update` has curses draw. Pictures that go are wiped before it, so it can write there, and the rest shown
-        after it. The terminal is asked to show it all at once, so nothing flickers; not tmux, which then draws its
-        text last and drops the picture."""
-        if not (cls.wanted or cls.shown) or not cls.stale and cls.wanted == cls.shown:
+        """`update` has curses draw. The pictures on screen are wiped before it and the wanted ones shown after it, even
+        when they're the same: curses may scroll part of the screen to save redrawing, and foot moves every picture
+        along with such a scroll (even those outside it), to where they couldn't be wiped any more. The terminal is
+        asked to show it all at once, so nothing flickers; not tmux, which then draws its text last and drops the
+        picture."""
+        if not (cls.wanted or cls.shown):
             update()
             return
         hold, go = ("", "") if os.environ.get("TMUX") else ("\x1b[?2026h", "\x1b[?2026l")

@@ -64,9 +64,14 @@ class Insights(E2E):
         time.sleep(0.4)
         self.assertRegex(b.screen(), r"Tue \d+ Dec")
         written()
-        b.keys("x", pause=0.3)                      # does nothing: the pictures are left alone
-        self.assertEqual(written()[0], [])
-        b.keys("?", pause=0.3)
+        b.keys("x", pause=0.3)                      # changes nothing: the same pictures, drawn again in place
+        again, text = written()                     # (wiped first: curses may scroll lines, and foot would move them)
+        self.assertEqual([(y, x) for y, x, _ in again], [(mon + 1, 8), (key + 1, b.lines()[key].index("Less") + 6)])
+        self.assertLess(text.index("90X"), text.index("\x1bP0;1;0q"))
+        b.keys("?", pause=0.3)                      # under a pop-up they're wiped, and stay off until it closes
+        _, text = written()
+        self.assertGreater(text.rfind("90X"), text.rfind("\x1bP0;1;0q"))
+        b.keys("Down", pause=0.3)
         self.assertEqual(written()[0], [])
         b.keys("Escape", pause=0.3)                 # drawn again, whatever was over them
         self.assertEqual(len(written()[0]), 2)
@@ -76,9 +81,8 @@ class Insights(E2E):
         self.assertEqual(len(re.findall(r"\x1b\[\d+;8H\x1b\[90X", text)), 7)  # wiped
         b.keys("4", "?", pause=0.3)
         written()
-        b.resize(90, 30)                            # the board behind the shortcuts is drawn afresh, pictures too
-        self.assertEqual(len(written()[0]), 2)
-        self.assertNotIn("■", b.screen())
+        b.resize(90, 30)                            # the board behind the shortcuts is drawn afresh, with characters
+        self.assertEqual(written()[0], [])                # (it covers the whole board at this size)
         b.keys("Escape", "a", pause=0.3)
         b.resize(100, 32)                           # behind a form: characters until it closes
         time.sleep(0.4)
@@ -503,3 +507,78 @@ class Health(E2E):
         self.b.keys("Space", "1", "4", pause=0.4)   # the weak one paused: only good and new ones left
         self.assertEqual(self.b.selected(), "")
         self.assertIn("↑↓ day", self.b.screen())
+
+
+class PicturesStayWhereTheyAre(E2E):
+    """In foot, Insights' squares are pictures. curses may scroll part of the screen to save redrawing, and foot moves
+    every picture along with such a scroll, so one that moved couldn't be wiped any more: leaving Insights left squares
+    on Today (found 2026-12-30, after j/k in the list). Played here as foot, as no terminal is drawn."""
+    TODAY = "2026-12-29"
+    ANSWER = b"\x1b]11;rgb:1a1a/1b1b/2626\x1b\\\x1bP>|foot(1.28.0)\x1b\\\x1b[?62;4;22;28;29;52c"
+
+    def history(self):
+        """24 days of 12 routines, some done, and three old tasks: a list long enough to scroll."""
+        import random
+        from datetime import date, timedelta
+        from lockin_core import Store
+        rnd, start = random.Random(5), date(2026, 12, 29) - timedelta(days=24)
+        s = Store(self.home.data / "lockin.db", source="tui")
+        s.refresh_day(start)
+        names = [f"Routine {i:02}" for i in range(12)]
+        for n in names:
+            s.add_routine(n)
+        for i, title in enumerate(("Read and finish an article", "Notes in C++", "Complete BST preorder")):
+            s.add_task(title, date=(start + timedelta(days=i * 3)).isoformat())
+        for i in range(24):
+            d = start + timedelta(days=i)
+            s.refresh_day(d)
+            for t in s.today_tasks(d):
+                if t.routine_id and rnd.random() < 0.4 + 0.04 * names.index(t.title):
+                    s.toggle(t.id)
+        s.refresh_day(date(2026, 12, 29))
+        s.log.close()
+
+    def test_no_scroll_while_squares_are_on_screen(self):
+        import fcntl, os, pty, re, select, struct, sys, termios, time
+        from tests.terminal_driver import LAUNCH
+        self.history()
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.execvpe(sys.executable, [sys.executable, str(LAUNCH)], self.home.env(TERM="xterm-256color"))
+        out = bytearray()
+
+        def read(seconds, until=None):
+            end = time.monotonic() + seconds
+            while (left := end - time.monotonic()) > 0 and not (until and until in out):
+                if select.select([fd], [], [], left)[0]:
+                    try:
+                        out.extend(os.read(fd, 65536))
+                    except OSError:
+                        return
+        try:
+            fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("4H", 30, 110, 1210, 990))
+            read(5, b"\x1b[c")
+            os.write(fd, self.ANSWER)
+            read(4, b"LockIN")
+            read(0.4)
+            for key in [b"4", b"\x1b[A"] + [b"j"] * 25 + [b"k"] * 25 + [b"1"]:
+                os.write(fd, key)
+                read(0.07)
+            read(0.5)
+            os.write(fd, b"q")
+            read(1)
+        finally:
+            os.close(fd)
+            os.waitpid(pid, 0)
+        text = out.decode(errors="replace")
+        self.assertIn("\x1bP0;1;0q", text)                       # (the squares were pictures)
+        on_screen, scrolls = False, []
+        for m in re.finditer(r"\x1bP0;1;0q|\x1b\[\d+;\d+H\x1b\[\d+X|\x1b\[\d*[ST]", text):
+            e = m.group(0)
+            if e.startswith("\x1bP"):
+                on_screen = True
+            elif e.endswith("X"):
+                on_screen = False
+            elif on_screen:
+                scrolls.append(e)
+        self.assertEqual(scrolls, [])                            # every scroll came after the squares were wiped
