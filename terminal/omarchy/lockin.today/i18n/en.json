@@ -1,0 +1,9 @@
+{
+  "title": "Today",
+  "next": "Next: %1",
+  "allDone": "All done for today",
+  "nothing": "Nothing on today",
+  "unavailable": "LockIN couldn't be read",
+  "open": "Open LockIN",
+  "more": { "one": "%1 more in LockIN", "other": "%1 more in LockIN" }
+}

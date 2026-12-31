@@ -37,6 +37,20 @@ class Home:
         # with systemd=True, systemctl "works" and writes what it was asked to a log
         (self.bin / "systemctl").write_text('#!/bin/sh\necho "$@" >> "$HOME/systemctl.log"\nexit 0\n' if systemd
                                             else "#!/bin/sh\nexit 1\n")
+        # Omarchy's commands, never the real ones (they would change your desktop): they only note what they were
+        # asked. `omarchy menu keybindings --print` prints $HOME/keybindings.txt, `hyprctl configerrors`
+        # $HOME/hypr-errors, and a command named in $HOME/omarchy-fails (\"tui install\") fails.
+        (self.bin / "omarchy").write_text(
+            '#!/bin/sh\necho "$*" >> "$HOME/omarchy.log"\n'
+            'case "$*" in "menu keybindings --print") cat "$HOME/keybindings.txt" 2>/dev/null;;\n'
+            '  "plugin list") cat "$HOME/plugin-list.txt" 2>/dev/null;; esac\n'
+            'grep -qx "$1 $2" "$HOME/omarchy-fails" 2>/dev/null && exit 1\nexit 0\n')
+        (self.bin / "omarchy-theme-set-icons").write_text('#!/bin/sh\necho redraw >> "$HOME/icons.log"\nexit 0\n')
+        (self.bin / "omarchy-shell").write_text('#!/bin/sh\necho "$*" >> "$HOME/omarchy-shell.log"\nexit 0\n')
+        (self.bin / "hyprctl").write_text(  # (a reload with $HOME/hypr-breaks there takes it as its errors)
+            '#!/bin/sh\necho "$*" >> "$HOME/hyprctl.log"\n'
+            '[ "$1" = reload ] && [ -e "$HOME/hypr-breaks" ] && cp "$HOME/hypr-breaks" "$HOME/hypr-errors"\n'
+            '[ "$1" = configerrors ] && cat "$HOME/hypr-errors" 2>/dev/null\nexit 0\n')
         for f in self.bin.iterdir():
             f.chmod(0o755)
         if today:

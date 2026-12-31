@@ -156,6 +156,18 @@ def waybar(store: Store) -> None:
     print(json.dumps({"text": text, "tooltip": tip, "class": "done" if not left else "pending"}))
 
 
+def bar(store: Store) -> None:
+    """Today's tasks as JSON, for a bar widget (the Omarchy plugin): what's to do first, then the long overdue ones,
+    then what's done. `done` and `planned` count as the board's top bar does."""
+    store.refresh_day()
+    todo, late, done = store.board()
+    shown, planned = store.progress()
+    row = lambda t, long: {"id": t.id, "title": t.title, "time": t.time, "done": t.done, "long_overdue": long,  # noqa: E731
+                           "priority": t.priority}
+    tasks = [row(t, False) for t in todo] + [row(t, True) for t in (late.tasks if late else [])] + [row(t, False) for t in done]
+    print(json.dumps({"done": shown, "planned": planned, "tasks": tasks}, ensure_ascii=False))
+
+
 def ask(question: str) -> bool:
     try:
         return input(f"{question} (y/n) ").strip().lower() in ("y", "yes")
@@ -220,7 +232,8 @@ def main(argv=None) -> None:
     a.add_argument("-d", "--date", default="today")
     a.add_argument("-r", "--remind", action="store_true")
     d = sub.add_parser("done", help="tick (or untick) task N from `lockin ls`")
-    d.add_argument("n", type=int)
+    d.add_argument("n", type=int, nargs="?")
+    d.add_argument("--id", help="the task's id instead of its number (as `lockin bar` gives it)")
     sub.add_parser("history", help="print what you finished in the last 30 days")
     sub.add_parser("upcoming", help="print tasks scheduled for later days")
     do = sub.add_parser("date-order", help="how typed dates like 5/12 are read: auto (your region), dmy, mdy or ymd")
@@ -249,6 +262,7 @@ def main(argv=None) -> None:
     sub.add_parser("install-timer", help="turn reminders on (systemd user timer, done by install.sh)")
     sub.add_parser("remove-timer", help="turn reminders off")
     sub.add_parser("waybar", help="JSON status for a waybar custom module")
+    sub.add_parser("bar", help="today's tasks as JSON, for a bar widget (the Omarchy plugin)")
     x = sub.add_parser("export", help="write out the whole database (lockin.db) as JSON or CSV")
     x.add_argument("--year", type=int, help="only this year's events and board days")
     x.add_argument("--csv", metavar="FOLDER", type=Path, help="one CSV file per table in FOLDER (default: JSON to stdout)")
@@ -292,9 +306,16 @@ def run_command(args) -> None:
         elif args.cmd == "done":
             store.refresh_day()
             tasks = store.today_tasks()
-            if not 1 <= args.n <= len(tasks):
+            if args.id is not None:
+                t = next((t for t in tasks if t.id == args.id), None)
+                if t is None:
+                    sys.exit("No such task on today's board. Run `lockin ls` to see them.")
+            elif args.n is None:
+                sys.exit("Which task? `lockin done N`, with N from `lockin ls`.")
+            elif not 1 <= args.n <= len(tasks):
                 sys.exit(f"No task {args.n}. Run `lockin ls` to see numbers.")
-            t = tasks[args.n - 1]
+            else:
+                t = tasks[args.n - 1]
             was_done = t.done
             store.toggle(t.id)
             print(f"{'Not done' if was_done else 'Done'}: {t.title}")
@@ -356,6 +377,8 @@ def run_command(args) -> None:
             else:
                 json.dump(store.log.export(args.year), sys.stdout, indent=2, ensure_ascii=False)
                 print()
+        elif args.cmd == "bar":
+            bar(store)
         elif args.cmd == "waybar":
             waybar(store)
     except ValueError as e:

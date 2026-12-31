@@ -7,6 +7,7 @@ import itertools
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -18,6 +19,7 @@ import lockin
 import lockin_board
 import lockin_timer
 from lockin_core import Store
+from tests import ROOT
 from lockin_pictures import grid, knows_pictures, light_background, supported
 from tests import close_databases
 
@@ -238,6 +240,38 @@ class Background(unittest.TestCase):
                             ("\x1b]11;rgb:ff/ff/ff\x1b\\", True), ("\x1b]11;rgba:0000/0000/0000/ffff\x07", False),
                             ("\x1b[?62;4c", None), ("", None), ("\x1b]11;nonsense\x07", None)):
             self.assertEqual(light_background(reply), want, repr(reply))
+
+
+
+class ForTheBar(Base):
+    """`lockin bar` and `lockin done --id`, which the Omarchy bar widget uses."""
+
+    def test_today_as_json_in_board_order(self):
+        self.run_cmd("add", "Later one")
+        self.run_cmd("add", "First", "-p", "high", "-t", "09:00")
+        self.run_cmd("add", "Buy <b>milk</b> & bread")
+        self.run_cmd("done", "3")
+        data = json.loads(self.run_cmd("bar"))
+        self.assertEqual((data["done"], data["planned"]), (1, 3))
+        self.assertEqual([(t["title"], t["done"]) for t in data["tasks"]],
+                         [("First", False), ("Later one", False), ("Buy <b>milk</b> & bread", True)])
+        self.assertEqual(data["tasks"][0]["time"], "09:00")
+
+    def test_tick_and_untick_by_id(self):
+        self.run_cmd("add", "Call")
+        tid = json.loads(self.run_cmd("bar"))["tasks"][0]["id"]
+        self.assertEqual(self.run_cmd("done", "--id", tid), "Done: Call\n")
+        self.assertTrue(json.loads(self.run_cmd("bar"))["tasks"][0]["done"])
+        self.assertEqual(self.run_cmd("done", "--id", tid), "Not done: Call\n")
+        for args in (("done", "--id", "nope"), ("done",)):
+            with self.assertRaises(SystemExit):
+                self.run_cmd(*args)
+
+    @unittest.skipUnless(shutil.which("omarchy"), "needs Omarchy")
+    def test_the_bar_widget_is_a_valid_plugin(self):
+        r = subprocess.run(["omarchy", "plugin", "validate", str(ROOT / "terminal/omarchy/lockin.today")],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
 if __name__ == "__main__":

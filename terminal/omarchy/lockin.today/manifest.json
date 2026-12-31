@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "lockin.today",
+  "name": "LockIN",
+  "version": "1.0.0",
+  "author": "LockIN",
+  "description": "Today's tasks from LockIN: how many are done, and a card to tick them",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "LockIN",
+    "description": "Today's tasks from LockIN: how many are done, and a card to tick them",
+    "category": "Tools",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

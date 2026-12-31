@@ -104,6 +104,20 @@ cd terminal
 lockin                   # open the board
 ```
 
+The installer also puts LockIN in your app launcher; on Omarchy its icon is drawn in your theme's colours, like
+Omarchy's own (for the papercraft and arcade icon sets). **On Omarchy** it adds, too:
+
+- **A key to open it:** `Super + Shift + L`, or the one already open comes forward. It checks the key is free first, and
+  asks before adding it when run in a terminal (where you can type another). The line goes at the end of
+  `~/.config/hypr/bindings.lua`, ending `-- added by LockIN's install.sh` (delete it to drop the key). The file is
+  backed up first, as `bindings.lua.lockin-backup`, and put back if Hyprland doesn't take the key.
+- **LockIN on the bar:** done out of planned for today (`󰝖 2/5`, `󰄭` when all are done). Click it for a card with
+  today's tasks, ticked by clicking them, and **Open LockIN**; right-click opens LockIN. It's the plugin
+  `lockin.today` in `~/.config/omarchy/plugins/` (move or remove it with `omarchy bar` and `omarchy plugin`).
+
+Elsewhere you get the launcher entry, and a suggestion for a key to set up in your desktop's keyboard settings.
+Leave parts out with `--no-launcher`, `--no-key`, `--no-bar`; choose another key with `--key "SUPER + SHIFT + T"`.
+
 The Today tab shows open tasks at the top; finished ones move to the **Done** section in the bottom
 third, ticked and struck through.
 
@@ -252,14 +266,14 @@ laptop was asleep or off is skipped, not sent late.
 - Turn them back on in Settings or with `lockin install-timer`. While they're off, the board's footer says so.
 - No systemd (WSL, containers, some distros)? Install still works; it prints a cron line to use instead.
 
-**Waybar widget** (add to your waybar config):
+**Waybar** (other desktops; Omarchy's own bar uses the plugin above). Add to your waybar config:
 
 ```json
 "custom/lockin": {
   "exec": "lockin waybar",
   "return-type": "json",
   "interval": 60,
-  "on-click": "alacritty -e lockin"
+  "on-click": "xdg-terminal-exec lockin"
 }
 ```
 
