@@ -15,6 +15,7 @@ import queue
 import sys
 import tkinter as tk
 import tkinter.messagebox as messagebox
+import traceback
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
@@ -33,7 +34,9 @@ from lockin_goals import (Goal, GoalView, cannot_break, cannot_tick, done_text, 
                           step_text)
 from lockin_insights import (HEALTH_DAYS, WEEKS, Insights, change_stamp, day_text, keep_for_now, month_marks, trend_text,  # noqa: E402
                              visible_weeks)
+from lockin_core import default_data_dir  # noqa: E402
 from lockin_db import Damaged, NewerVersion, StorageError  # noqa: E402
+from lockin_report import report, save_crash  # noqa: E402
 from lockin_sheets import Confirm, DoneBack, Editor, GoalEditor, Popover, Settings, Sheet, Shortcuts  # noqa: E402
 from lockin_system import (IS_WIN, Reminder, SingleInstance, WheelHook, Widget, dpi_aware, style_window,  # noqa: E402
                            system_dark)
@@ -112,6 +115,7 @@ class App:
     MSG_MS = 5000
     THEME_POLL_MS = 3000
     _asking = False  # open_store is asking about a damaged file
+    _crash_asked = False  # asked once already whether to report a crash: later ones are only saved
 
     def __init__(self, start_widget=False, instance: "SingleInstance | None" = None):
         self.instance = instance
@@ -291,6 +295,31 @@ class App:
             self.render()
             self.root.focus_set()
 
+    def crashed(self, e):
+        """Something LockIN didn't expect, in a click or a timer (the window stays open): keep the details,
+        and offer once to report them."""
+        traceback.print_exception(type(e), e, e.__traceback__)  # (to the console, when run from one)
+        saved = save_crash(self.store.path.parent, e, "windows")
+        if not saved:
+            self.flash("Something went wrong, and its details couldn't be saved")
+            return
+        if self._crash_asked:
+            return
+        self._crash_asked = True
+        if messagebox.askyesno("LockIN hit a problem", CRASH_QUESTION, parent=self.root):
+            self.report_problem()
+
+    def report_problem(self):
+        """Settings' Report a problem, or yes after a crash: a GitHub issue to read and send."""
+        url, opened, crash = report(self.store.path.parent, windows_details(self.store.settings))
+        if opened:
+            self.flash(("Opened a GitHub issue with the last crash in it" if crash else "Opened a GitHub issue")
+                       + ": read it, then send it")
+        else:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(url)
+            self.flash("Couldn't open a browser: the link is copied, paste it into one")
+
     def close_popover(self):
         if self.popover:
             self.popover.close()
@@ -312,7 +341,7 @@ class App:
     def callback_error(self, kind, e, tb):
         """Something couldn't be saved or read (disk full, file damaged): say so; the board shows what is saved."""
         if not isinstance(e, StorageError):
-            sys.excepthook(kind, e, tb)
+            self.crashed(e)
             return
         if isinstance(e, (Damaged, NewerVersion)):
             if self._asking:
@@ -2258,7 +2287,46 @@ class App:
             self.store.record("app", "desktop", "closed")
 
 
+CRASH_QUESTION = ("Something went wrong, sorry. The details are saved.\n\n"
+                  "Report it now? It opens a GitHub issue you can read before sending.")
+
+
+def windows_details(settings: dict) -> dict:
+    """What a report says about the app beyond the system: how it's run and the settings that change how it looks."""
+    return {
+        "App": "LockIN.exe" if getattr(sys, "frozen", False) else "from source",
+        "Theme": settings.get("theme", "system"),
+        "Closing shows the widget": "on" if settings.get("close_to_widget") else "off",
+    }
+
+
+def startup_crash(e: Exception) -> None:
+    """LockIN couldn't even open: keep the details and offer to report them, in a window of their own."""
+    traceback.print_exception(type(e), e, e.__traceback__)
+    data = default_data_dir()
+    if not save_crash(data, e, "windows, starting"):
+        return
+    try:
+        root = tk.Tk()
+        root.withdraw()
+        if messagebox.askyesno("LockIN couldn't open", CRASH_QUESTION, parent=root):
+            url, opened, _ = report(data, windows_details({}))
+            if not opened:
+                messagebox.showinfo("LockIN", f"Couldn't open a browser. Report it here:\n\n{url}", parent=root)
+        root.destroy()
+    except tk.TclError:
+        pass
+
+
 def main():
+    try:
+        start()
+    except Exception as e:  # noqa: BLE001 (a crash: anything not expected)
+        startup_crash(e)
+        sys.exit(1)
+
+
+def start():
     widget = "--widget" in sys.argv
     dpi_aware()
     inst = SingleInstance()

@@ -4,6 +4,8 @@ from __future__ import annotations
 import contextlib
 import curses
 import io
+import os
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -11,6 +13,7 @@ from lockin_copy import Exists, here, latest, load_copy, new_name, read_copy, sa
 from lockin_dates import date_example
 from lockin_forms import Again, Colors, Field, Form, Mouse, cp, fit, put, vlen
 from lockin_pictures import Pictures
+from lockin_report import report, version_text
 from lockin_timer import install_timer, remove_timer
 
 LABEL_W = 15
@@ -38,6 +41,7 @@ class SettingsView:
 
     def __init__(self, app):
         self.app, self.sel, self.top = app, 0, 0
+        self.version = ""  # (worked out when first shown: a copy run from git asks git)
 
     @property
     def store(self):
@@ -64,6 +68,7 @@ class SettingsView:
                    "On: hold Shift to select text. Off: dragging selects text."),
             Action("Save a copy", self.save, "Everything in one file: a backup, or to move to another computer."),
             Action("Load a copy", self.load, "Replaces everything here with a saved copy, from Linux or Windows."),
+            Action("Report a problem", self.report, "Opens a GitHub issue with your system details and any crash, for you to send."),
         ]
 
     # ---------- drawing ----------
@@ -85,6 +90,10 @@ class SettingsView:
             put(scr, bottom - 1, 2, fit(rows[self.sel].hint, W - 4), cp(Colors.DIM))
         at = lines.index(self.sel)
         self.top = max(0, min(max(at - room + 1, min(self.top, at)), len(lines) - room))
+        if room >= len(lines) + 2:  # room to spare: which LockIN this is, at the bottom
+            if not self.version:
+                self.version = version_text()
+            put(scr, bottom - 1, 2, fit(self.version, W - 4), cp(Colors.DIM))
         for y, ln in enumerate(lines[self.top:self.top + room], top + first):
             if ln == "hint":
                 put(scr, y, 2, fit(rows[self.sel].hint, W - 4), cp(Colors.DIM))
@@ -200,6 +209,17 @@ class SettingsView:
         Pictures.covered()
         self.app.scr.clearok(True)
 
+    # ---------- reporting ----------
+    def report(self) -> None:
+        H, W = self.app.scr.getmaxyx()
+        _url, opened, crash = report(self.store.path.parent, terminal_details(self.store.settings, (W, H)))
+        if opened:
+            self.app.msg = ("Opened a GitHub issue with the last crash in it" if crash else "Opened a GitHub issue") + \
+                ": read it, then send it"
+        else:
+            self.app.msg = "Couldn't open a browser here: run `lockin report` for the link"
+            self.app.msg_bad = True
+
     # ---------- copies ----------
     def save(self) -> None:
         asked: list[Path] = []  # the copy it said is there already: saving again replaces it
@@ -237,3 +257,17 @@ class SettingsView:
         self.app.loaded()
         self.apply()
         self.app.msg = f"Loaded {copy.what}" + (f". What was here: {kept.name}" if kept else "")
+
+
+def terminal_details(settings: dict, size: tuple[int, int] | None = None) -> dict:
+    """What a report says about the terminal and the settings that change how the board looks."""
+    cols, lines = size or shutil.get_terminal_size((0, 0))
+    term = ", ".join(v for v in (os.environ.get("TERM_PROGRAM"), os.environ.get("TERM")) if v)
+    return {
+        "Desktop": os.environ.get("XDG_CURRENT_DESKTOP", ""),
+        "Terminal": term,
+        "Window": f"{cols} × {lines}" if cols else "",
+        "Colours": settings.get("colours") or "terminal",
+        "Theme": settings.get("terminal_theme") or "auto",
+        "Mouse": "off" if settings.get("mouse") is False else "on",
+    }

@@ -45,6 +45,8 @@ class Home:
             'case "$*" in "menu keybindings --print") cat "$HOME/keybindings.txt" 2>/dev/null;;\n'
             '  "plugin list") cat "$HOME/plugin-list.txt" 2>/dev/null;; esac\n'
             'grep -qx "$1 $2" "$HOME/omarchy-fails" 2>/dev/null && exit 1\nexit 0\n')
+        # the browser, never the real one: the link it was asked to open goes to $HOME/browser.log
+        (self.bin / "xdg-open").write_text('#!/bin/sh\necho "$1" >> "$HOME/browser.log"\nexit 0\n')
         (self.bin / "omarchy-theme-set-icons").write_text('#!/bin/sh\necho redraw >> "$HOME/icons.log"\nexit 0\n')
         (self.bin / "omarchy-shell").write_text('#!/bin/sh\necho "$*" >> "$HOME/omarchy-shell.log"\nexit 0\n')
         (self.bin / "hyprctl").write_text(  # (a reload with $HOME/hypr-breaks there takes it as its errors)
@@ -66,6 +68,15 @@ class Home:
         e.update(HOME=str(self.dir), PATH=f"{self.bin}:/usr/bin:/bin", LANG="C.UTF-8", PYTHONDONTWRITEBYTECODE="1")
         e.update(more)
         return e
+
+    def opened(self) -> list[str]:
+        """The links LockIN asked the browser to open."""
+        log = self.dir / "browser.log"
+        for _ in range(40):  # (the browser is started, not waited for)
+            if log.exists():
+                break
+            time.sleep(0.05)
+        return log.read_text().split() if log.exists() else []
 
     def set_day(self, day: str) -> None:
         """What LockIN takes as today from now on, even while it runs (written in one step)."""

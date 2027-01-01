@@ -81,7 +81,7 @@ class Page(SettingsE2E):
     def test_moving_and_choosing_with_the_keys(self):
         b = self.open()
         b.keys(",", "Up", pause=0.2)
-        self.assertIn("Load a copy", b.selected())               # round
+        self.assertIn("Report a problem", b.selected())               # round
         b.keys("Down", "j", "j", pause=0.2)
         self.assertIn("Typed dates", b.selected())
         self.assertEqual(self.on(b, "Typed dates"), "Auto")
@@ -105,7 +105,7 @@ class Page(SettingsE2E):
         b.keys("Enter", pause=0.3)
         self.assertEqual(self.home.sql("SELECT date FROM tasks WHERE title = 'Party'"), [("2026-12-25",)])
         b.keys(",", "G", "Right", "Left", "x", "a", "d", "5", pause=0.1)   # nothing to change, or not keys here
-        self.assertIn("Load a copy", b.selected())
+        self.assertIn("Report a problem", b.selected())
         self.assertHealthy(b)
 
     def test_colours_and_theme(self):
@@ -206,7 +206,7 @@ class Page(SettingsE2E):
         self.assertHealthy(b)
         for term in ("vt100", "xterm", "linux"):
             b = self.open(term=term)
-            b.keys(",", "Right", "G", "Enter", pause=0.2)
+            b.keys(",", "Right", "G", "k", "Enter", pause=0.2)
             self.assertIn("Load a copy", b.screen())
             self.assertHealthy(b)
 
@@ -231,7 +231,7 @@ class Copies(SettingsE2E):
         self.home.lockin("add", "Task two", "-p", "high")
         self.home.lockin("done", self.home.number("Task one"))
         b = self.open()
-        b.keys(",", "G", "k", "Enter", pause=0.25)
+        b.keys(",", "G", "k", "k", "Enter", pause=0.25)
         self.assertIn("~/lockin-2026-12-21.db", b.screen())
         b.keys("Enter", pause=0.4)
         self.assertIn("Saved to ~/lockin-2026-12-21.db", b.screen())
@@ -240,7 +240,7 @@ class Copies(SettingsE2E):
         (there.dir / "Downloads").mkdir()
         (there.dir / "Downloads" / saved.name).write_bytes(saved.read_bytes())
         c = self.open(there)
-        c.keys("Space", ",", "G", "Enter", pause=0.25)
+        c.keys("Space", ",", "G", "k", "Enter", pause=0.25)
         self.assertIn("~/Downloads/lockin-2026-12-21.db", c.screen())   # found by itself
         c.keys("Enter", pause=0.4)
         s = c.screen()
@@ -262,7 +262,7 @@ class Copies(SettingsE2E):
         self.assertIn(("Task two", 1), there.board())
         kept = list(there.data.glob("lockin.before-load-*.db"))
         self.assertEqual(len(kept), 1)
-        c.keys(",", "G", "Enter", "C-u", pause=0.2)              # and back
+        c.keys(",", "G", "k", "Enter", "C-u", pause=0.2)              # and back
         c.type(str(kept[0]))
         c.keys("Enter", "Enter", pause=0.4)
         self.assertEqual(there.board(), [("Old thing", 1)])
@@ -271,7 +271,7 @@ class Copies(SettingsE2E):
 
     def test_names_and_mistakes(self):
         b = self.open()
-        b.keys(",", "G", "k", "Enter", pause=0.2)
+        b.keys(",", "G", "k", "k", "Enter", pause=0.2)
 
         def attempt(path):
             b.keys("C-u", pause=0.05)
@@ -313,7 +313,7 @@ class Copies(SettingsE2E):
         second.keys("3", "a", pause=0.2)
         second.type("A goal")
         second.keys("Enter", pause=0.3)
-        b.keys(",", "G", "Enter", "C-u", pause=0.2)
+        b.keys(",", "G", "k", "Enter", "C-u", pause=0.2)
         b.type("~/it.db")
         b.keys("Enter", "Enter", pause=0.4)
         self.assertEqual((self.on(b, "Theme"), self.on(b, "Mouse")), ("Light", "Off"))
@@ -327,7 +327,7 @@ class Copies(SettingsE2E):
 
     def test_in_a_small_window(self):
         b = self.open(cols=40, rows=12)
-        b.keys(",", "G", "k", "Enter", "Enter", pause=0.3)
+        b.keys(",", "G", "k", "k", "Enter", "Enter", pause=0.3)
         self.assertTrue((self.home.dir / "lockin-2026-12-21.db").exists())
         b.keys("Down", "Enter", "Enter", pause=0.3)
         self.assertIn("Replace everything", b.screen())
@@ -382,7 +382,7 @@ class TheMouse(SettingsE2E):
         b.mouse(8, 30, 5)
         self.assertIn("Typed dates", b.selected())
         b.mouse(8, 30, 5, times=9)
-        self.assertIn("Load a copy", b.selected())
+        self.assertIn("Report a problem", b.selected())
         b.mouse(8, 30, 4, times=9)
         self.assertIn("Colours", b.selected())
         b.click("Save a copy")

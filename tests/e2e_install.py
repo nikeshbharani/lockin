@@ -27,12 +27,32 @@ class Install(Base):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stderr, "")
         want = [p.name for p in (ROOT / "shared").glob("lockin_*.py")] + ["lockin.png"]
-        want += [p.name for p in (ROOT / "terminal").glob("lockin*.py")]
+        want += [p.name for p in (ROOT / "terminal").glob("lockin*.py")] + ["lockin_build.py"]
         self.assertEqual(sorted(p.name for p in self.app.iterdir() if p.name != "__pycache__"), sorted(want))
         self.assertTrue(self.command.is_symlink())
         r = self.run_(str(self.command), "add", "From anywhere", cwd=str(self.home.dir))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("From anywhere", self.run_(str(self.command), "ls").stdout)
+
+    def test_it_says_which_build_it_installed(self):
+        commit = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"], capture_output=True,
+                                text=True).stdout.strip()
+        r = self.run_(str(INSTALL), "--no-timer")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertRegex(r.stdout, rf"Installed: ~/.local/bin/lockin\n> LockIN 0\.1\.0\+{commit}( \(.*\))?\n")
+        version = self.run_(str(self.command), "--version").stdout
+        self.assertRegex(version, rf"^LockIN 0\.1\.0\+{commit} \((uncommitted changes, )?installed \d+ \w+ \d\d:\d\d\)\n$")
+
+    def test_a_copy_without_git_installs_as_a_release(self):
+        """Downloaded as a zip, say: no .git. Installing it over a copy from git takes the commit away too."""
+        import shutil
+        self.run_(str(INSTALL), "--no-timer")
+        copy = self.home.dir / "lockin-zip"
+        shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+        r = self.run_(str(copy / "terminal" / "install.sh"), "--no-timer")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Installed: ~/.local/bin/lockin\n> LockIN 0.1.0\n", r.stdout)
+        self.assertEqual(self.run_(str(self.command), "--version").stdout, "LockIN 0.1.0\n")
 
     def test_the_timer_runs_the_installed_script(self):
         self.run_(str(INSTALL))

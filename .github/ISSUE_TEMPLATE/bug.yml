@@ -1,0 +1,38 @@
+name: Report a problem
+description: Something in LockIN went wrong, or didn't work the way you expected.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time. **Settings → Report a problem** in LockIN fills in your system details (and the last crash, if there was one). Please read them before sending: they're public once you do.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      placeholder: I ticked a routine and it came back unticked.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect instead?
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can it be made to happen again?
+      placeholder: |
+        1. Open LockIN
+        2. ...
+  - type: textarea
+    id: crash
+    attributes:
+      label: Crash details
+      description: Filled in by LockIN after a crash. Check it holds nothing private (a task's title, say) before sending.
+      render: text
+  - type: textarea
+    id: system
+    attributes:
+      label: System
+      description: Filled in by LockIN. `lockin report` prints it too.
+      render: text

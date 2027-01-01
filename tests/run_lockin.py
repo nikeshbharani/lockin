@@ -2,6 +2,8 @@
 
 If $HOME/fakeday holds a date (2026-12-21), LockIN sees that as today; change the file while it runs to make
 midnight pass. If $LOCKIN_TEST_STEPS names a file, each ↑ ↓ step is written there: where it went from, to and why.
+If $LOCKIN_TEST_CRASH is a key, pressing it on the board crashes LockIN; "cmd:NAME" makes lockin.NAME crash instead
+(cmd:print_today for `lockin ls`, cmd:notify for the reminder timer). $LOCKIN_TEST_CRASH_TEXT is what the crash says.
 """
 import datetime as real
 import os
@@ -59,6 +61,16 @@ if steps:
         return to
 
     lockin_board.Arrows.step = logged
+
+crash = os.environ.get("LOCKIN_TEST_CRASH")
+if crash:
+    def boom(*args, **kw):
+        raise RuntimeError(os.environ.get("LOCKIN_TEST_CRASH_TEXT", f"a crash for the test, in {os.environ['HOME']}/somewhere"))
+    if crash.startswith("cmd:"):
+        setattr(lockin, crash[4:], boom)
+    else:
+        handle = lockin_board.App.handle
+        lockin_board.App.handle = lambda self, ch: boom() if ch == crash else handle(self, ch)
 
 sys.argv[0] = "lockin"
 lockin.main()

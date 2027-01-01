@@ -17,6 +17,8 @@
   lockin install-timer        turn reminders on (install.sh does this for you)
   lockin remove-timer         turn reminders off
   lockin waybar               one-line JSON for a waybar custom module
+  lockin report               report a problem: a GitHub issue with your system details and the last crash
+  lockin --version            which LockIN this is
 """
 from __future__ import annotations
 
@@ -35,10 +37,12 @@ for p in (HERE, HERE.parent / "shared"):
 
 from lockin_board import PRI_SHORT, day_count, day_label, history_summary, open_board  # noqa: E402
 from lockin_copy import Exists, here, load_copy, new_name, read_copy, save_copy, short, typed_path  # noqa: E402
-from lockin_core import Store  # noqa: E402
+from lockin_core import Store, default_data_dir  # noqa: E402
 from lockin_dates import ORDER_NAMES, date_example, detect_date_order, parse_time, plan_date, upcoming_heading  # noqa: E402
 from lockin_goals import pace_text, step_text  # noqa: E402
 from lockin_db import Damaged, NewerVersion, StorageError  # noqa: E402
+from lockin_report import report, save_crash, system, unreported_crash, version_text  # noqa: E402
+from lockin_settings import terminal_details  # noqa: E402
 from lockin_timer import (UNIT_DIR, install_timer, notify, notify_trouble, remove_timer,  # noqa: E402
                           reminders_running)
 
@@ -219,7 +223,69 @@ def parse_days(text: str) -> list[int]:
     return sorted(days)
 
 
+class Version(argparse.Action):
+    """--version, worked out only when asked for (a copy run from git asks git)."""
+    def __init__(self, option_strings, dest, **kw):
+        super().__init__(option_strings, dest, nargs=0, help="say which LockIN this is")
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        print(version_text())
+        parser.exit()
+
+
+def settings_or_none() -> dict:
+    """The settings, for a report; {} if the tasks can't be read (a report is still worth sending then)."""
+    try:
+        return Store(source="cli").settings
+    except Exception:  # noqa: BLE001 (whatever is wrong, the report goes ahead)
+        return {}
+
+
+def print_report() -> None:
+    data = default_data_dir()
+    crash = unreported_crash(data)
+    details = terminal_details(settings_or_none())
+    url, opened, _ = report(data, details)
+    print("Your report. Nothing is sent until you send it on GitHub.\n")
+    print(system(details))
+    if crash:
+        print(f"\nThe last crash is in it too ({crash.splitlines()[0].rsplit(' · ', 1)[-1]}).")
+    print("\nOpened in your browser." if opened else f"\nOpen this link to report it:\n{url}")
+
+
+def crashed(e: Exception, cmd: str | None) -> None:
+    """Something LockIN didn't expect: keep the details, and offer to report them. The terminal is back to
+    normal by now (curses puts it back on the way out)."""
+    data = default_data_dir()
+    saved = save_crash(data, e, "terminal" + (f", lockin {cmd}" if cmd else ""))
+    print(f"LockIN crashed, sorry ({type(e).__name__}). " + ("Details saved." if saved else "The details couldn't be saved."),
+          file=sys.stderr)
+    if cmd == "notify":  # the reminder timer: nobody is watching this terminal
+        notify_trouble("LockIN's reminders hit a problem. Run `lockin report` to report it.")
+    elif saved and sys.stdin.isatty() and sys.stderr.isatty():
+        try:
+            yes = input("Report it now? It opens a GitHub issue you can read before sending. [y/N] ")
+        except (EOFError, KeyboardInterrupt):
+            yes = ""
+        if yes.strip().lower() in ("y", "yes"):
+            url, opened, _ = report(data, terminal_details(settings_or_none()))
+            print("Opened in your browser." if opened else f"Open this link to report it:\n{url}", file=sys.stderr)
+    elif saved:
+        print("Run `lockin report` to report it.", file=sys.stderr)
+    sys.exit(1)
+
+
 def main(argv=None) -> None:
+    cmd = None
+    try:
+        args = parse(argv)
+        cmd = args.cmd
+        start(args)
+    except Exception as e:  # noqa: BLE001 (a crash: anything not expected)
+        crashed(e, cmd)
+
+
+def parse(argv=None):
     ap = argparse.ArgumentParser(prog="lockin", description="LockIN: today's tasks and routines.",
                                  formatter_class=argparse.RawDescriptionHelpFormatter,
                                  epilog="Run with no arguments for the interactive board.")
@@ -263,11 +329,17 @@ def main(argv=None) -> None:
     sub.add_parser("remove-timer", help="turn reminders off")
     sub.add_parser("waybar", help="JSON status for a waybar custom module")
     sub.add_parser("bar", help="today's tasks as JSON, for a bar widget (the Omarchy plugin)")
+    sub.add_parser("report", help="report a problem: opens a GitHub issue with your system details and the last crash")
     x = sub.add_parser("export", help="write out the whole database (lockin.db) as JSON or CSV")
     x.add_argument("--year", type=int, help="only this year's events and board days")
     x.add_argument("--csv", metavar="FOLDER", type=Path, help="one CSV file per table in FOLDER (default: JSON to stdout)")
-    args = ap.parse_args(argv)
+    ap.add_argument("--version", action=Version)
+    return ap.parse_args(argv)
 
+
+def start(args) -> None:
+    if args.cmd == "report":
+        return print_report()
     if args.cmd is None and sys.stdout.isatty() and sys.stdin.isatty():
         try:
             return open_board()

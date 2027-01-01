@@ -29,10 +29,13 @@ mkdir -p "$app" "$bin"
 install -m 644 "$here"/../shared/lockin_*.py "$here"/lockin_*.py "$app/"
 install -m 755 "$here/lockin.py" "$app/lockin.py"
 install -m 644 "$here/../windows/lockin.png" "$app/lockin.png"   # icon for reminder notifications and the launcher
+rm -f "$app/lockin_build.py"
+python3 "$here/../shared/lockin_report.py" stamp "$app" || true   # which commit this is, when installed from git
 ln -sf "$app/lockin.py" "$bin/lockin"
 short_bin="${bin/#$HOME/\~}"
 note() { sed 's/^/> /'; }  # sub-lines under "Installed:"
 echo "Installed: $short_bin/lockin"
+"$app/lockin.py" --version 2>/dev/null | note || true
 case ":$PATH:" in *":$bin:"*) ;; *) echo "Add $short_bin to your PATH to run 'lockin' from anywhere." | note;; esac
 if [[ "$timer" == yes ]]; then
   "$app/lockin.py" install-timer | note || true  # install still succeeds without reminders; the message says why

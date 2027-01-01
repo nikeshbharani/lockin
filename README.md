@@ -254,6 +254,8 @@ lockin upcoming                                       # tasks scheduled for late
 lockin save ~/lockin-copy.db                          # a copy of everything in one file
 lockin load ~/lockin-copy.db                          # replace everything with a saved copy (asks first; -y doesn't)
 lockin mouse off                                      # leave the mouse to the terminal; on: clicks work the board
+lockin report                                         # report a problem (below)
+lockin --version                                      # which LockIN this is
 lockin date-order dmy                                 # read 5/12 as 5 Dec; mdy reads it as May 12; auto = region
 ```
 
@@ -370,6 +372,20 @@ asks first. LockIN can stay open on both. (`lockin save` and `lockin load` do th
 - Your settings come along. Reminders don't: they're switched on per computer.
 - A copy from a newer LockIN is refused, not changed: update LockIN there too.
 - Don't keep `lockin.db` itself in a synced folder that two computers use at once.
+
+`crash.txt`, if it's there, holds what went wrong the last time LockIN crashed (see below).
+
+## Reporting a problem
+
+In Settings, **Report a problem** opens a [GitHub issue](https://github.com/nikeshbharani/lockin/issues) in your
+browser, with your system details filled in: LockIN's version, your system, terminal and the settings that change how it
+looks. Never your tasks. Describe what happened, read it over and send it. Nothing is sent until you do.
+
+**If LockIN crashes**, it saves the details and asks whether to report it. Say no, and the next **Report a problem**
+includes that crash. Without a browser (over SSH, say), `lockin report` prints the details and the link.
+
+Settings shows which LockIN you have at the bottom, as does `lockin --version`. A copy installed from a git checkout
+also says its commit, and whether it had changes not committed yet.
 
 ---
 

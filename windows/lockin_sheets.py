@@ -10,6 +10,7 @@ from tkinter import filedialog
 
 from lockin_copy import here, load_copy, new_name, read_copy, save_copy
 from lockin_core import Task, clean_title
+from lockin_report import version_text
 from lockin_dates import DAY_NAMES, date_example, day_name, days_ago, effect_text, fmt_stamp, parse_time, plan_date
 from lockin_goals import STEP_REPEATS
 from lockin_system import IS_WIN, set_startup, startup_enabled
@@ -598,6 +599,14 @@ class Settings(Sheet):
             Btn(row, self.pal, text, act).pack(side="left", padx=(0, px(8)))
         Btn(row, self.pal, "Open folder", self._open_folder, "ghost").pack(side="left")
         self.data_hint = self.hint(body, "One file with everything: a backup, or to move to another computer.")
+
+        self.section(body, "Problems")
+        row = tk.Frame(body, bg=p.surf)
+        row.pack(fill="x")
+        Btn(row, self.pal, "Report a problem…", app.report_problem).pack(side="left")
+        self.hint(body, "Opens a GitHub issue with your system details, and the last crash if there was one. "
+                        "Nothing is sent until you send it.")
+        self.label(body, version_text(), ui.f.small, p.faint).pack(anchor="w", pady=(px(10), 0))
         bar = self.buttons(body)
         Btn(bar, self.pal, "Done", self.close, "primary").pack(side="right")
         Btn(bar, self.pal, "Shortcuts", lambda: Shortcuts(app), "ghost").pack(side="right", padx=(0, px(8)))
